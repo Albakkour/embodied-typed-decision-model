@@ -1,0 +1,52 @@
+# Smoke test: Qwen3.5-0.8B, a few hundred records per file, a handful of steps.
+# Fits a 4 GB GPU (GTX 1650) or runs on CPU. Checks the pipeline end to end,
+# not the model quality.
+output_dir: runs/smoke
+
+model:
+  name: Qwen/Qwen3.5-0.8B
+  dtype: float16            # Turing GPUs have no bf16; use bfloat16 on Ampere and newer
+  attn_implementation: sdpa
+  gradient_checkpointing: true
+  max_image_pixels: 50176   # 224 x 224, keeps memory low
+
+lora:
+  r: 8
+  alpha: 16
+  dropout: 0.0
+
+data:
+  root: ..
+  include_state: true
+  missing_image: skip
+  val_fraction: 0.1
+  test_fraction: 0.1
+  max_length: 1024
+  max_records_per_file: 300
+  image_roots:
+    droid: out/s2/droid_100
+    rt1: out/s2/rt1
+    libero: out/s1/libero_demo
+  streams:
+    S1:
+      weight: 0.2
+      files: [out/s1/libero_demo/choice_train.jsonl, out/s1/libero_demo/noul_test.jsonl]
+    S2:
+      weight: 0.5
+      files: [out/s2/rt1/choice_train.jsonl, out/s2/rt1/noul_train.jsonl, out/s2/droid_100/choice_test.jsonl]
+    S4:
+      weight: 0.3
+      files: [out/s4/s4_train.jsonl, out/s4/s4_test.jsonl]
+
+train:
+  seed: 0
+  max_steps: 20
+  batch_size: 2
+  grad_accum: 2
+  lr: 2.0e-4
+  warmup_steps: 2
+  log_every: 5
+  eval_every: 20
+  eval_batch_size: 4
+  max_eval_records: 40
+  num_workers: 1

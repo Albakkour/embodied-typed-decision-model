@@ -1,0 +1,11 @@
+# Training environment (separate from the LIBERO one). Install torch for your CUDA first, e.g.
+#   uv venv --python 3.11 .venv-train
+#   uv pip install --python .venv-train/bin/python torch torchvision --index-url https://download.pytorch.org/whl/cu128
+transformers>=5
+peft
+accelerate
+pillow
+pyyaml
+numpy
+pytest
+# On the training GPU also: flash-linear-attention causal-conv1d (fast Gated DeltaNet kernels)

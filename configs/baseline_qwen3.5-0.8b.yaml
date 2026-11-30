@@ -1,0 +1,73 @@
+# Zero-shot baseline: Qwen3.5-0.8B without LoRA, same data and readout as the 4B run.
+# Usage: scripts/evaluate.py configs/baseline_qwen3.5-0.8b.yaml --max-records 3000 (fits a 4 GB GPU).
+# Data paths are relative to
+# `data.root`, which itself is relative to this repository (or absolute / $VAR).
+output_dir: runs/baseline-qwen3.5-0.8b
+
+model:
+  name: Qwen/Qwen3.5-0.8B
+  dtype: float16            # Turing GPUs (GTX 1650) have no bf16
+  attn_implementation: sdpa
+  gradient_checkpointing: true
+  max_image_pixels: 147456   # 384 x 384, the spec's latency target
+
+lora:
+  r: 16
+  alpha: 32
+  dropout: 0.05
+
+data:
+  root: ..                  # folder that holds out/ (the EDAN70 data workspace)
+  include_state: true
+  missing_image: skip       # skip | text_only
+  val_fraction: 0.05        # carved from train by episode hash; used for temperature scaling
+  test_fraction: 0.1        # only for records without a split field
+  max_length: 2048
+  image_roots:
+    bridge: out/s2/bridge
+    rt1: out/s2/rt1
+    droid: out/s2/droid_100
+    libero: out/s1/libero_demo
+    robovqa: out/s3/robovqa         # last frame of each clip (scripts/convert_robovqa.py)
+    ebman: data/eb_man_traj         # extracted with scripts/extract_zip_images.py
+    ebalfred: data/eb_alfred_traj   # extracted with scripts/extract_zip_images.py
+  # Weights = share of training samples per stream (renormalized over present streams).
+  # Placeholder values until the group fixes the mixture.
+  streams:
+    S1:
+      weight: 0.15
+      files: [out/s1/libero_demo/choice_train.jsonl, out/s1/libero_demo/noul_train.jsonl,
+              out/s1/libero_demo/choice_test.jsonl, out/s1/libero_demo/noul_test.jsonl]
+    S2:
+      weight: 0.45
+      files: [out/s2/bridge/choice_train.jsonl, out/s2/bridge/noul_train.jsonl,
+              out/s2/bridge/choice_test.jsonl, out/s2/bridge/noul_test.jsonl,
+              out/s2/rt1/choice_train.jsonl, out/s2/rt1/noul_train.jsonl,
+              out/s2/rt1/choice_test.jsonl, out/s2/rt1/noul_test.jsonl,
+              out/s2/droid_100/choice_train.jsonl, out/s2/droid_100/noul_train.jsonl,
+              out/s2/droid_100/choice_test.jsonl, out/s2/droid_100/noul_test.jsonl]
+    S3:
+      weight: 0.2
+      files: [out/eb_alfred/choice.jsonl, out/eb_alfred/noul.jsonl,
+              out/s3/ebman/choice_train.jsonl, out/s3/ebman/noul_train.jsonl,
+              out/s3/ebman/choice_test.jsonl, out/s3/ebman/noul_test.jsonl,
+              out/s3/robovqa/choice_train.jsonl, out/s3/robovqa/noul_train.jsonl,
+              out/s3/robovqa/choice_test.jsonl, out/s3/robovqa/noul_test.jsonl]
+    S4:
+      weight: 0.2
+      files: [out/s4/s4_train.jsonl, out/s4/s4_test.jsonl]
+
+train:
+  seed: 0
+  max_steps: 3000
+  batch_size: 8
+  grad_accum: 4
+  lr: 2.0e-4
+  warmup_steps: 100
+  weight_decay: 0.0
+  max_grad_norm: 1.0
+  log_every: 10
+  eval_every: 500
+  eval_batch_size: 8
+  max_eval_records: 4000
+  num_workers: 4

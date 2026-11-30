@@ -1,0 +1,92 @@
+"""Unit tests for the model-independent training code: prompts, targets, metrics, calibration.
+
+Run with `.venv-train/bin/python -m pytest tests/test_training_core.py`.
+"""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from src.training.calibration import fit_temperature, softmax  # noqa: E402
+from src.training.data import assign_split, group_key, stream_weights  # noqa: E402
+from src.training.metrics import expected_calibration_error, summarize  # noqa: E402
+from src.training.prompting import (SCORE_BINS, candidate_labels, prompt_text,  # noqa: E402
+                                    score_bin_centers, score_target, shuffle_options,
+                                    target_distribution)
+
+CHOICE = {"id": "c1", "qtype": "choice", "question": "Which action?", "state": [0.1, 0.2],
+          "options": ["move up", "move down", "open", "close"], "answer": "open"}
+NOUL = {"id": "n1", "qtype": "noul", "question": "Should it open?", "options": ["yes", "no"],
+        "answer": "no"}
+SCORE = {"id": "s1", "qtype": "score", "question": "How similar?", "options": None, "answer": 0.5}
+
+
+def test_choice_labels_and_target():
+    assert candidate_labels(CHOICE) == ["A", "B", "C", "D"]
+    assert target_distribution(CHOICE) == [0, 0, 1, 0]
+    text = prompt_text(CHOICE)
+    assert "C. open" in text and text.startswith("Robot state: [0.100, 0.200]")
+
+
+def test_noul_target():
+    assert candidate_labels(NOUL) == ["yes", "no"]
+    assert target_distribution(NOUL) == [0, 1]
+
+
+def test_score_target_is_two_hot_and_preserves_mean():
+    for v in (0.0, 0.37, 0.5, 1.0):
+        t = score_target(v)
+        assert len(t) == SCORE_BINS and abs(sum(t) - 1) < 1e-9
+        assert abs(np.dot(t, score_bin_centers()) - v) < 1e-9
+    assert target_distribution(SCORE) == score_target(0.5)
+
+
+def test_shuffle_keeps_answer_valid():
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        rec = shuffle_options(CHOICE, rng)
+        assert sorted(rec["options"]) == sorted(CHOICE["options"])
+        assert rec["options"][int(np.argmax(target_distribution(rec)))] == "open"
+
+
+def test_too_many_options_rejected():
+    with pytest.raises(ValueError):
+        candidate_labels(dict(CHOICE, options=[str(i) for i in range(11)]))
+
+
+def test_split_keeps_episodes_together():
+    recs = [{"source": "S2/bridge", "split": "train", "episode": f"ep{e}", "id": f"ep{e}-t{t}"}
+            for e in range(200) for t in range(5)]
+    by_ep = {}
+    for r in recs:
+        by_ep.setdefault(r["episode"], set()).add(assign_split(r, 0.1, 0.1))
+    assert all(len(s) == 1 for s in by_ep.values())
+    assert {"train", "val"} <= set.union(*by_ep.values())
+    assert assign_split(dict(recs[0], split="test"), 0.1, 0.1) == "test"
+    assert group_key({"source": "S4/piqa", "id": "x"}) == "S4/piqa/x"
+
+
+def test_stream_weights_give_configured_shares():
+    recs = [{"_stream": "A"}] * 10 + [{"_stream": "B"}] * 90
+    w = stream_weights(recs, {"A": 0.5, "B": 0.5})
+    assert abs(sum(w[:10]) - 0.5) < 1e-9 and abs(sum(w[10:]) - 0.5) < 1e-9
+
+
+def test_metrics_perfect_and_ece():
+    probs = [np.array([1.0, 0.0]), np.array([0.0, 1.0])]
+    m = summarize(probs, [0, 1])
+    assert m["accuracy"] == 1.0 and m["ece"] == 0.0 and m["brier"] == 0.0
+    # Always 80% confident, right half of the time -> ECE 0.3.
+    assert abs(expected_calibration_error([0.8] * 10, [1] * 5 + [0] * 5) - 0.3) < 1e-9
+
+
+def test_temperature_fixes_overconfidence():
+    rng = np.random.default_rng(0)
+    logits, targets = [], []
+    for _ in range(2000):
+        true_logits = rng.normal(size=4)
+        targets.append(int(rng.choice(4, p=softmax(true_logits))))
+        logits.append(true_logits * 3.0)  # model 3x too sharp
+    assert abs(fit_temperature(logits, targets) - 3.0) < 0.4

@@ -1,0 +1,169 @@
+"""Load typed-decision JSONL files from all streams and turn them into batches.
+
+Records follow the shared schema (see CLAUDE.md of the data repo). Images are
+written as "<prefix>:<relative path>" and resolved through `image_roots` in
+the config. Records whose image is not available locally (e.g. EB-ALFRED
+images still inside the remote zip, RoboVQA videos) are skipped or kept as
+text-only, depending on `missing_image`.
+
+Splits: records marked "test" stay in test. Train records are split into
+train/val by a hash of their group key (source + eval_set + episode), so the
+windows of one episode never end up on both sides. Records without a split
+field are hashed into train/val/test the same way.
+"""
+import collections
+import hashlib
+import json
+import os
+import random
+
+from PIL import Image
+
+from .prompting import candidate_labels, chat_messages, shuffle_options, target_distribution
+
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def group_key(record):
+    parts = [record.get("source", "")]
+    for key in ("eval_set", "episode"):
+        if record.get(key) is not None:
+            parts.append(str(record[key]))
+    if len(parts) == 1:
+        parts.append(str(record.get("id") or record["question"]))
+    return "/".join(parts)
+
+
+def hash_bucket(key, n=1000):
+    return int(hashlib.md5(key.encode()).hexdigest(), 16) % n
+
+
+def assign_split(record, val_fraction, test_fraction):
+    split = record.get("split")
+    if split == "test":
+        return "test"
+    bucket = hash_bucket(group_key(record)) / 1000.0
+    if split is None and bucket < test_fraction:
+        return "test"
+    if bucket >= 1.0 - val_fraction:
+        return "val"
+    return "train"
+
+
+class ImageResolver:
+    def __init__(self, root, image_roots):
+        self.root = root
+        self.image_roots = {k: os.path.join(root, v) for k, v in (image_roots or {}).items()}
+
+    def path(self, ref):
+        """Absolute path of an image reference, or None if it cannot be used."""
+        if not ref or ":" not in ref:
+            return None
+        prefix, rel = ref.split(":", 1)
+        base = self.image_roots.get(prefix)
+        if base is None or not rel.lower().endswith(IMAGE_SUFFIXES):
+            return None
+        path = os.path.join(base, rel)
+        return path if os.path.exists(path) else None
+
+
+def load_splits(cfg):
+    """Return ({split: [record, ...]}, stats). Each record gets `_stream` and `_image_path`."""
+    # Relative roots are taken from the repository root; $VARS are expanded.
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    root = os.path.join(repo_root, os.path.expanduser(os.path.expandvars(cfg["root"])))
+    resolver = ImageResolver(root, cfg.get("image_roots"))
+    missing = cfg.get("missing_image", "skip")
+    limit = cfg.get("max_records_per_file")
+    splits = {"train": [], "val": [], "test": []}
+    stats = collections.Counter()
+    for stream, spec in cfg["streams"].items():
+        for rel in spec["files"]:
+            path = os.path.join(root, rel)
+            if not os.path.exists(path):
+                stats[f"missing_file:{rel}"] += 1
+                continue
+            with open(path) as f:
+                for n, line in enumerate(f):
+                    if limit and n >= limit:
+                        break
+                    rec = json.loads(line)
+                    rec["_stream"] = stream
+                    rec["_image_path"] = resolver.path(rec.get("image"))
+                    if rec.get("image") and rec["_image_path"] is None:
+                        stats[f"{stream}:image_unavailable"] += 1
+                        if missing == "skip":
+                            continue
+                    try:
+                        candidate_labels(rec)
+                        target_distribution(rec)
+                    except (ValueError, KeyError) as e:
+                        stats[f"{stream}:invalid"] += 1
+                        stats.setdefault(f"{stream}:invalid_example", str(e)[:200])
+                        continue
+                    split = assign_split(rec, cfg.get("val_fraction", 0.05), cfg.get("test_fraction", 0.1))
+                    splits[split].append(rec)
+                    stats[f"{stream}:{split}:{rec['qtype']}"] += 1
+    return splits, dict(stats)
+
+
+def stream_weights(records, weights):
+    """Per-record sampling weight so that each stream gets its configured share."""
+    counts = collections.Counter(r["_stream"] for r in records)
+    total = sum(weights.get(s, 0.0) for s in counts)
+    if total <= 0:
+        raise ValueError("all stream weights are zero")
+    return [weights.get(r["_stream"], 0.0) / total / counts[r["_stream"]] for r in records]
+
+
+class DecisionDataset:
+    def __init__(self, records, shuffle_choice_options=False, seed=0):
+        self.records = records
+        self.shuffle = shuffle_choice_options
+        self.rng = random.Random(seed)
+
+    def __len__(self):
+        return len(self.records)
+
+    def __getitem__(self, i):
+        rec = self.records[i]
+        if self.shuffle:
+            rec = shuffle_options(rec, self.rng)
+        image = Image.open(rec["_image_path"]).convert("RGB") if rec.get("_image_path") else None
+        return rec, image
+
+
+class DecisionCollator:
+    """Builds model inputs plus the candidate token ids and soft targets."""
+
+    def __init__(self, processor, label_token_ids, include_state=True, max_length=None):
+        self.processor = processor
+        self.label_token_ids = label_token_ids  # label string -> token id
+        self.include_state = include_state
+        self.max_length = max_length
+
+    def __call__(self, items):
+        import torch
+
+        texts, images, cand, targets, metas = [], [], [], [], []
+        for rec, image in items:
+            messages = chat_messages(rec, image is not None, self.include_state)
+            texts.append(self.processor.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True, enable_thinking=False))
+            if image is not None:
+                images.append(image)
+            cand.append([self.label_token_ids[lab] for lab in candidate_labels(rec)])
+            targets.append(target_distribution(rec))
+            metas.append({k: rec.get(k) for k in ("id", "source", "qtype", "answer", "_stream")})
+        enc = self.processor(text=texts, images=images or None, padding=True, return_tensors="pt",
+                             truncation=self.max_length is not None, max_length=self.max_length)
+        k = max(len(c) for c in cand)
+        cand_ids = torch.zeros(len(items), k, dtype=torch.long)
+        cand_mask = torch.zeros(len(items), k, dtype=torch.bool)
+        target = torch.zeros(len(items), k, dtype=torch.float32)
+        for i, (c, t) in enumerate(zip(cand, targets)):
+            cand_ids[i, :len(c)] = torch.tensor(c)
+            cand_mask[i, :len(c)] = True
+            target[i, :len(t)] = torch.tensor(t)
+        enc["cand_ids"], enc["cand_mask"], enc["target"] = cand_ids, cand_mask, target
+        return enc, metas

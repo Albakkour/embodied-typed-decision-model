@@ -35,3 +35,7 @@ external/LIBERO/
 
 # Generated debug outputs
 data/debug/
+
+# Training
+.venv-train/
+runs/
