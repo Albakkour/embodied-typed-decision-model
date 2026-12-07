@@ -1,0 +1,64 @@
+# Smoke test on schema v2 data: Qwen3.5-0.8B, a few hundred records per file, a handful of steps.
+# Fits a 4 GB GPU (GTX 1650) or runs on CPU. Checks the pipeline end to end,
+# not the model quality.
+output_dir: runs/smoke_v2
+
+model:
+  name: Qwen/Qwen3.5-0.8B
+  dtype: float16            # Turing GPUs have no bf16; use bfloat16 on Ampere and newer
+  attn_implementation: sdpa
+  gradient_checkpointing: true
+  max_image_pixels: 50176   # 224 x 224, keeps memory low
+
+lora:
+  r: 8
+  alpha: 16
+  dropout: 0.0
+
+data:
+  root: ..
+  include_state: true
+  missing_image: skip
+  val_fraction: 0.1
+  test_fraction: 0.1
+  max_length: 1024
+  max_records_per_file: 300
+  image_roots:                  # v2 records reuse the images written by the v1 converters
+    bridge: out/s2/bridge
+    rt1: out/s2/rt1
+    libero: out/s1/libero_demo
+    robovqa: out/s3/robovqa
+    ebman: data/eb_man_traj
+  # Schema v2 (docs/schema_v2.md): one line = several questions, flattened by the loader.
+  # Families that fail the text-only shortcut rule are left out, and the action history
+  # is hidden where it gives the answer away (see docs/schema_v2.md, section 7).
+  exclude_questions: ["S3/eb-alfred/*", "S1/*/progress", "S2/*/progress"]
+  hide_state_fields:
+    "S1/*": [previous_actions]
+    "S2/*": [previous_actions]
+  streams:
+    S1:
+      weight: 0.2
+      files: [out/v2/s1/libero_demo/decisions_train.jsonl]
+    S2:
+      weight: 0.4
+      files: [out/v2/s2/rt1/decisions_train.jsonl, out/v2/s2/rt1/decisions_test.jsonl]
+    S3:
+      weight: 0.2
+      files: [out/v2/s3/ebman/decisions_train.jsonl, out/v2/s3/ebman/decisions_test.jsonl]
+    S4:
+      weight: 0.2
+      files: [out/v2/s4/decisions_train.jsonl, out/v2/s4/decisions_test.jsonl]
+
+train:
+  seed: 0
+  max_steps: 20
+  batch_size: 2
+  grad_accum: 2
+  lr: 2.0e-4
+  warmup_steps: 2
+  log_every: 5
+  eval_every: 20
+  eval_batch_size: 4
+  max_eval_records: 40
+  num_workers: 1

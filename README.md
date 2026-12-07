@@ -1,5 +1,36 @@
 Embodied typed decision model
 
+## Decision data (schema v2)
+
+All streams write schema v2 records (`src/data/decision_v2.py`, described with examples in
+`docs/schema_v2.md`), aligned with System1-Arena (arXiv 2610.21244): a `state` of named text
+fields, several typed `questions` (`choice` / `noul` / `score`) with `instructions` and described
+options (`criteria`), and `gold` labels with an optional soft `dist`. The training loader
+flattens every record into one example per question; v1 files (one question per line) still load.
+
+Converters (run them with the TensorFlow environment of the data workspace, which holds `data/` and `out/`):
+```bash
+R=embodied-typed-decision-model/scripts
+.venv/bin/python -I $R/convert_rlds_actions.py bridge data/s2/bridge out/v2/s2/bridge --img-dir out/s2/bridge/img
+.venv/bin/python -I $R/convert_rlds_actions.py rt1 data/s2/rt1 out/v2/s2/rt1 --img-dir out/s2/rt1/img
+.venv/bin/python -I $R/convert_rlds_actions.py libero data/s1/libero_rlds out/v2/s1/libero_demo --img-dir out/s1/libero_demo/img
+.venv/bin/python -I $R/convert_robovqa.py data/s3_robovqa out/v2/s3/robovqa --img-dir out/s3/robovqa/img
+.venv/bin/python -I $R/convert_ebman.py data/eb_man_traj/eb-man_dataset_multi_step.json out/v2/s3/ebman
+.venv/bin/python -I $R/convert_eb_alfred.py data/eb_alfred_traj/eb-alfred_dataset_multi_step.json out/v2/s3/eb_alfred
+.venv/bin/python -I $R/convert_s4.py data/s4 out/v2/s4
+python scripts/convert_s1_samples.py <dataset.jsonl> <out_dir>      # S1 simulated candidates
+```
+S1 and S2 build their records only through `src/conversion/shared_contract.py`, so state fields,
+question wording and option ids are identical.
+
+Text-only shortcut check (the rule for keeping a question family is in `docs/schema_v2.md`):
+```bash
+.venv/bin/python -I $R/check_text_shortcuts.py out/v2/s2/rt1/decisions_train.jsonl out/v2/s2/rt1/decisions_test.jsonl \
+    [--hide previous_actions]
+```
+Families that fail it are left out with `data.exclude_questions`, and state fields that give the
+answer away are removed from the prompt with `data.hide_state_fields` (see `configs/*_v2.yaml`).
+
 ## Training (LoRA on Qwen3.5)
 
 Code in `src/training/`, entry points in `scripts/train.py` and `scripts/evaluate.py`.
@@ -9,7 +40,8 @@ Code in `src/training/`, entry points in `scripts/train.py` and `scripts/evaluat
 - Every question is answered at one decision token, the first assistant token. Only the logits of the
   candidate labels are read there and renormalized:
   `choice` -> option letters `A`..`J`, `noul` -> `yes` / `no`,
-  `score` -> digits `0`..`9` (expected value over bins; provisional until the group fixes the Score readout).
+  `score` -> digits: v1 uses 10 bins over [0, 1], v2 one digit per described level `0`..`n-1`
+  (prediction = expected value; provisional until the group fixes the Score readout).
 - Loss: cross-entropy over the candidate labels (soft two-hot target for Score).
 - Mixture: one weight per stream in the config; train/val split by episode hash.
 - Calibration: one temperature per question type, fitted on val (`scripts/evaluate.py`), reported on test

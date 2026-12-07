@@ -1,6 +1,8 @@
 """Load typed-decision JSONL files from all streams and turn them into batches.
 
-Records follow the shared schema (see CLAUDE.md of the data repo). Images are
+Records follow the shared schema (see CLAUDE.md of the data repo), v1 (one
+question per line) or v2 (src/data/decision_v2.py, several questions per
+line, flattened here into one example per question). Images are
 written as "<prefix>:<relative path>" and resolved through `image_roots` in
 the config. Records whose image is not available locally (e.g. EB-ALFRED
 images still inside the remote zip, RoboVQA videos) are skipped or kept as
@@ -12,6 +14,7 @@ windows of one episode never end up on both sides. Records without a split
 field are hashed into train/val/test the same way.
 """
 import collections
+import fnmatch
 import hashlib
 import json
 import os
@@ -19,7 +22,8 @@ import random
 
 from PIL import Image
 
-from .prompting import candidate_labels, chat_messages, shuffle_options, target_distribution
+from ..data.decision_v2 import flatten, is_v2
+from .prompting import candidate_labels, chat_messages, score_value, shuffle_options, target_distribution
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 
@@ -75,6 +79,12 @@ def load_splits(cfg):
     resolver = ImageResolver(root, cfg.get("image_roots"))
     missing = cfg.get("missing_image", "skip")
     limit = cfg.get("max_records_per_file")
+    # v2 only: "<source>/<family>" glob patterns of questions left out of every split,
+    # e.g. families that fail the text-only shortcut rule (docs/schema_v2.md).
+    exclude = cfg.get("exclude_questions") or []
+    # v2 only: {"<source glob>": [state field, ...]} removed from the prompt, e.g. the
+    # action history where it gives the answer away (docs/schema_v2.md, section 7).
+    hide = cfg.get("hide_state_fields") or {}
     splits = {"train": [], "val": [], "test": []}
     stats = collections.Counter()
     for stream, spec in cfg["streams"].items():
@@ -87,23 +97,35 @@ def load_splits(cfg):
                 for n, line in enumerate(f):
                     if limit and n >= limit:
                         break
-                    rec = json.loads(line)
-                    rec["_stream"] = stream
-                    rec["_image_path"] = resolver.path(rec.get("image"))
-                    if rec.get("image") and rec["_image_path"] is None:
+                    raw = json.loads(line)
+                    image_path = resolver.path(raw.get("image"))
+                    if raw.get("image") and image_path is None:
                         stats[f"{stream}:image_unavailable"] += 1
                         if missing == "skip":
                             continue
-                    try:
-                        candidate_labels(rec)
-                        target_distribution(rec)
-                    except (ValueError, KeyError) as e:
-                        stats[f"{stream}:invalid"] += 1
-                        stats.setdefault(f"{stream}:invalid_example", str(e)[:200])
-                        continue
-                    split = assign_split(rec, cfg.get("val_fraction", 0.05), cfg.get("test_fraction", 0.1))
-                    splits[split].append(rec)
-                    stats[f"{stream}:{split}:{rec['qtype']}"] += 1
+                    for rec in (flatten(raw) if is_v2(raw) else [raw]):
+                        if rec.get("family") and any(
+                                fnmatch.fnmatch(f"{rec['source']}/{rec['family']}", p) for p in exclude):
+                            stats[f"{stream}:excluded:{rec['source']}/{rec['family']}"] += 1
+                            continue
+                        hidden = {f for pat, fields in hide.items()
+                                  if fnmatch.fnmatch(rec["source"], pat) for f in fields}
+                        if hidden and rec.get("state_fields"):
+                            rec["state_fields"] = {k: v for k, v in rec["state_fields"].items()
+                                                   if k not in hidden}
+                        rec["_stream"] = stream
+                        rec["_image_path"] = image_path
+                        try:
+                            candidate_labels(rec)
+                            target_distribution(rec)
+                        except (ValueError, KeyError) as e:
+                            stats[f"{stream}:invalid"] += 1
+                            stats.setdefault(f"{stream}:invalid_example", str(e)[:200])
+                            continue
+                        split = assign_split(rec, cfg.get("val_fraction", 0.05),
+                                             cfg.get("test_fraction", 0.1))
+                        splits[split].append(rec)
+                        stats[f"{stream}:{split}:{rec['qtype']}"] += 1
     return splits, dict(stats)
 
 
@@ -154,7 +176,10 @@ class DecisionCollator:
                 images.append(image)
             cand.append([self.label_token_ids[lab] for lab in candidate_labels(rec)])
             targets.append(target_distribution(rec))
-            metas.append({k: rec.get(k) for k in ("id", "source", "qtype", "answer", "_stream")})
+            meta = {k: rec.get(k) for k in ("id", "source", "qtype", "answer", "question_name", "_stream")}
+            if rec["qtype"] == "score":
+                meta["score_value"] = score_value(rec)
+            metas.append(meta)
         enc = self.processor(text=texts, images=images or None, padding=True, return_tensors="pt",
                              truncation=self.max_length is not None, max_length=self.max_length)
         k = max(len(c) for c in cand)

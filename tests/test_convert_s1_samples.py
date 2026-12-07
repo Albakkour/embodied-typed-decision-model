@@ -12,6 +12,8 @@ from pathlib import Path
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from src.data.decision_v2 import validate  # noqa: E402
 
 MOVES = {
     "move_x_positive": [0.02, 0, 0], "move_x_negative": [-0.02, 0, 0],
@@ -63,24 +65,46 @@ def test_convert_one_sample():
         subprocess.run([sys.executable, str(ROOT / "scripts" / "convert_s1_samples.py"),
                         str(dataset), str(out)], check=True, capture_output=True, cwd=tmp)
 
-        split = "train" if (out / "choice_train.jsonl").exists() else "test"
-        choice = [json.loads(x) for x in (out / f"choice_{split}.jsonl").read_text().splitlines()]
-        noul = [json.loads(x) for x in (out / f"noul_{split}.jsonl").read_text().splitlines()]
-        assert len(choice) == 1 and len(noul) == 2
-        c = choice[0]
-        for field in ("source", "split", "id", "image", "state", "qtype", "question", "options", "answer"):
-            assert field in c, field
-        assert c["answer"] == "move the gripper down"
-        assert len(c["options"]) == 4 and c["answer"] in c["options"]
+        split = "train" if (out / "decisions_train.jsonl").exists() else "test"
+        recs = [json.loads(x) for x in (out / f"decisions_{split}.jsonl").read_text().splitlines()]
+        assert len(recs) == 1
+        r = recs[0]
+        validate(r)
+        assert r["schema_version"] == "2.0"
+        assert r["state"]["task"].startswith("Put both the alphabet soup")
+        assert r["state"]["gripper"] == "open" and r["state"]["previous_actions"] == "none"
+        assert len(r["state_vector"]) == 7 and r["state_vector"][-1] < 0.5
+        assert "object-state_0" not in r["meta"]["state_keys"]  # privileged, never stored
+        crit = r["questions"]["next_action"]["criteria"]
+        assert r["gold"]["next_action"]["label"] == "move_down"
+        # Target + every candidate verified as wrong (score <= 16 - 5 or blocked);
         # "open" is a no-op with an open gripper, so it is never offered.
-        assert "open the gripper" not in c["options"]
-        assert len(c["state"]) == 7 and c["state"][-1] < 0.5
-        assert "object-state_0" not in c["state_keys"]  # privileged, never stored
-        assert c["question"].startswith("Task: Put both the alphabet soup")
-        assert sorted(n["answer"] for n in noul) == ["no", "yes"]
+        assert set(crit) == {"move_down", "move_forward", "move_backward", "move_left",
+                             "move_right", "move_up", "close_gripper"}
+        nouls = {k: g["label"] for k, g in r["gold"].items() if k.startswith("should_")}
+        assert nouls["should_move_down"] == "yes" and sorted(nouls.values()) == ["no", "yes"]
         assert (out / "img" / "libero_10_task_00_state_000.jpg").exists()
 
 
+def test_convert_with_candidate_scores():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "images").mkdir()
+        Image.new("RGB", (128, 128), (90, 120, 150)).save(tmp / "images" / "s.png")
+        dataset = tmp / "dataset.jsonl"
+        dataset.write_text(json.dumps(make_sample("images/s.png")) + "\n")
+        out = tmp / "out"
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "convert_s1_samples.py"),
+                        str(dataset), str(out), "--score-scale-mm", "10"],
+                       check=True, capture_output=True, cwd=tmp)
+        r = json.loads(next(out.glob("decisions_*.jsonl")).read_text().splitlines()[0])
+        validate(r)
+        g = {k: v["label"] for k, v in r["gold"].items() if k.startswith("score_")}
+        # 16 -> much closer, 3 -> no clear change (|3| < margin 5), -15 -> moves away.
+        assert g["score_move_down"] == "3" and g["score_move_forward"] == "1"
+        assert g["score_move_up"] == "0" and "score_open_gripper" not in g
+
 if __name__ == "__main__":
     test_convert_one_sample()
+    test_convert_with_candidate_scores()
     print("convert_s1_samples: OK")

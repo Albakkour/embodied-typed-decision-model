@@ -1,4 +1,4 @@
-"""Convert S1 LIBERO candidate-selection samples into the shared S1/S2 JSONL schema.
+"""Convert S1 LIBERO candidate-selection samples into schema v2 decisions (shared with S2).
 
 Input: the `dataset.jsonl` written by `scripts/generate_libero_dataset.py`
 (one `DecisionSample` per line, see `src/data/schema.py`). Used fields:
@@ -9,14 +9,20 @@ Input: the `dataset.jsonl` written by `scripts/generate_libero_dataset.py`
   teacher_outcomes[*].candidate_id / eef_position_before / eef_position_after
   metadata.preview_duration_seconds
 
-Output (in <out_dir>), the same record format as the S2 real-robot streams:
+Output (in <out_dir>): one schema v2 record per kept sample
+(src/data/decision_v2.py), built with the same helpers as the S2 converter
+(src/conversion/shared_contract.py), so wording and option ids are identical:
 
-  choice_<split>.jsonl  1 per kept sample: the teacher's target + 3 distractors
-                        verified as wrong in simulation
-  noul_<split>.jsonl    2 per kept sample: target -> "yes", one wrong -> "no"
-  score_<split>.jsonl   only with --score-scale-mm (quality scale not agreed yet)
-  img/                  observation images, upright, longest side <= 384 px
-  stats.json            counts, label distribution, measured displacements
+  decisions_<split>.jsonl
+    state            task, gripper, previous_actions ("none" at step 0, else
+                     "not recorded" unless the sample carries `history`)
+    next_action      choice: the teacher's target + EVERY candidate verified as
+                     wrong in simulation (candidates that are neither are left out)
+    should_<target>  noul "yes"; should_<wrong> noul "no"
+    score_<cand>     only with --score-scale-mm: one score per candidate, 4 levels
+                     (moves away / no clear change / slightly closer / much closer)
+  img/               observation images, upright, longest side <= 384 px
+  stats.json         counts, label distribution, measured displacements
 
 A candidate counts as wrong when its teacher score is at least --wrong-margin
 below the target's score, or when it is a move that the simulation blocked
@@ -37,11 +43,13 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.conversion.action_vocab import MOVE, DistractorSampler  # noqa: E402
+from src.conversion.action_vocab import MOVE  # noqa: E402
 from src.conversion.shared_contract import (  # noqa: E402
-    GRIPPER_CLOSED_THRESHOLD, IMG_SIZE, MIN_AXIS_RATIO, S1_ACTION_IDS, choice_question,
-    displacement, flatten_raw_state, make_record, noul_question, primitive_text,
-    scene_split, score_question, state_from_robosuite)
+    GRIPPER_CLOSED_THRESHOLD, IMG_SIZE, MIN_AXIS_RATIO, PRIMITIVE_IDS, S1_ACTION_IDS,
+    candidate_score_level, candidate_score_name, candidate_score_question, displacement,
+    flatten_raw_state, gold_for, next_action_question, NoulBalancer, robot_record,
+    robot_state_fields, scene_split, should_question, should_question_name, state_from_robosuite)
+from src.data.decision_v2 import dumps  # noqa: E402
 
 # A move is "blocked" when it advanced less than this along its own direction.
 BLOCKED_MIN_M = 0.005
@@ -100,7 +108,8 @@ def main():
     ap.add_argument("--wrong-margin", type=float, default=5.0,
                     help="teacher-score gap (mm-based units) below the target that makes a candidate wrong")
     ap.add_argument("--score-scale-mm", type=float, default=None,
-                    help="emit Score questions with answer = clip(score / scale, 0, 1)")
+                    help="emit one Score question per candidate; a teacher score at or above this "
+                         "value counts as 'much closer'")
     ap.add_argument("--allow-missing-images", action="store_true",
                     help="keep samples whose image file is missing (for format tests)")
     args = ap.parse_args()
@@ -110,18 +119,18 @@ def main():
     img_dir = out_dir / "img"
     img_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(0)
-    sampler = DistractorSampler(rng)
+    pick_no = NoulBalancer(rng)
     stats, answers, targets_raw = collections.Counter(), collections.Counter(), collections.Counter()
     moved = collections.defaultdict(list)  # primitive -> displacement along its direction (m)
     preview_s = set()
     out = {}
 
-    def write(split, qtype, rec):
-        key = (split, qtype)
-        if key not in out:
-            out[key] = open(out_dir / f"{qtype}_{split}.jsonl", "w", encoding="utf-8")
-        out[key].write(json.dumps(rec, ensure_ascii=False) + "\n")
-        stats[f"{qtype}_{split}"] += 1
+    def write(split, rec):
+        if split not in out:
+            out[split] = open(out_dir / f"decisions_{split}.jsonl", "w", encoding="utf-8")
+        out[split].write(dumps(rec) + "\n")
+        stats[f"records_{split}"] += 1
+        stats[f"questions_{split}"] += len(rec["questions"])
 
     for sample in iter_samples(args.dataset):
         stats["samples"] += 1
@@ -174,9 +183,8 @@ def main():
             low = target_score is not None and sc is not None and sc <= target_score - args.wrong_margin
             if low or (prim in deltas and is_blocked(prim, deltas[prim])):
                 wrong.append(prim)
-        distractors = sampler(answer, {}, gripper_closed, pool=wrong)
-        if distractors is None:
-            stats["skipped_few_verified_wrong"] += 1
+        if not wrong:
+            stats["skipped_no_verified_wrong"] += 1
             continue
 
         src_img = resolve_image(inp["image_path"], dataset_dir)
@@ -194,34 +202,35 @@ def main():
         split = scene_split(scene)
         raw_state = {k: v for k, v in inp["robot_state"].items() if k not in PRIVILEGED_STATE_KEYS}
         raw, raw_keys = flatten_raw_state(raw_state)
-        instr = task["instruction"]
-        base = dict(source=f"S1/{task['suite']}", split=split,
-                    image=f"{args.image_prefix}:img/{img_name}", state=state,
-                    episode=scene, step=sample.get("step", 0),
-                    state_raw=raw, state_keys=raw_keys,
-                    label_method=label.get("method"), score_margin=label.get("score_margin"))
-        rec_id = sample["sample_id"]
-
-        options = [primitive_text(p) for p in [answer] + distractors]
-        rng.shuffle(options)
-        write(split, "choice", make_record(
-            rec_id=rec_id, qtype="choice", question=choice_question(instr, closedness),
-            options=options, answer=primitive_text(answer), **base))
-        for prim, yes_no in ((answer, "yes"), (distractors[0], "no")):
-            write(split, "noul", make_record(
-                rec_id=f"{rec_id}-{prim}", qtype="noul",
-                question=noul_question(instr, closedness, prim),
-                options=["yes", "no"], answer=yes_no, **base))
+        step = sample.get("step", 0)
+        history = sample.get("history")
+        if history is not None:
+            history = [S1_ACTION_IDS.get(h) for h in history]
+        elif step == 0:
+            history = []
+        fields = robot_state_fields(task["instruction"], closedness, history)
+        questions = {"next_action": next_action_question([answer] + wrong),
+                     should_question_name(answer): should_question(answer)}
+        golds = {"next_action": gold_for(PRIMITIVE_IDS[answer]),
+                 should_question_name(answer): gold_for("yes")}
+        other = pick_no(answer, wrong)
+        questions[should_question_name(other)] = should_question(other)
+        golds[should_question_name(other)] = gold_for("no")
         if args.score_scale_mm:
             for prim in offered:
                 sc = scores.get(id_of[prim])
                 if sc is None or no_op(prim, gripper_closed):
                     continue
-                write(split, "score", make_record(
-                    rec_id=f"{rec_id}-{prim}-score", qtype="score",
-                    question=score_question(instr, closedness, prim), options=None,
-                    answer=round(min(1.0, max(0.0, sc / args.score_scale_mm)), 4),
-                    score_raw=sc, **base))
+                questions[candidate_score_name(prim)] = candidate_score_question(prim)
+                golds[candidate_score_name(prim)] = gold_for(
+                    candidate_score_level(sc, args.wrong_margin, args.score_scale_mm))
+        meta = dict(episode=scene, step=step, state_raw=raw, state_keys=raw_keys,
+                    label_method=label.get("method"), score_margin=label.get("score_margin"),
+                    teacher_scores={PRIMITIVE_IDS[p]: scores.get(id_of[p]) for p in offered})
+        write(split, robot_record(
+            source=f"S1/{task['suite']}", split=split, rec_id=sample["sample_id"],
+            image=f"{args.image_prefix}:img/{img_name}", state_vector=state,
+            fields=fields, questions=questions, golds=golds, meta=meta))
         answers[answer] += 1
 
     for f in out.values():
@@ -230,7 +239,6 @@ def main():
         "stats": dict(stats),
         "teacher_targets_raw": dict(targets_raw),
         "answers_kept": dict(answers),
-        "as_distractor": sampler.as_distractor,
         "preview_duration_seconds": sorted(p for p in preview_s if p is not None),
         "move_displacement_along_direction_m": {
             p: {"n": len(v), "median": round(float(np.median(v)), 4), "min": round(min(v), 4)}

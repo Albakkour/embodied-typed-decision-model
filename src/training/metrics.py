@@ -40,8 +40,13 @@ def expected_calibration_error(confidence, correct, n_bins=15):
     return float(ece)
 
 
-def score_errors(probs, values, centers):
-    """Mean absolute error of the expected value for Score questions."""
-    centers = np.asarray(centers)
-    pred = np.array([float(np.dot(p, centers)) for p in probs])
+def score_errors(probs, values, centers=None):
+    """Mean absolute error of the expected value for Score questions.
+
+    Bin/level centers are spread evenly over [0, 1]; when `centers` is None
+    they are derived from each probability vector's length, so questions
+    with different numbers of levels can be mixed.
+    """
+    pred = np.array([float(np.dot(p, np.asarray(centers) if centers is not None
+                                  else np.linspace(0.0, 1.0, len(p)))) for p in probs])
     return {"n": int(len(pred)), "mae": float(np.abs(pred - np.asarray(values, dtype=float)).mean())}

@@ -10,11 +10,15 @@ action language, one state layout and one question wording.
 
 Built on top of action_vocab.py (primitives, frame, distractor sampling).
 """
+import collections
 import hashlib
 import math
 
 import numpy as np
 
+from ..data.decision_v2 import make_record as make_record_v2
+from ..data.decision_v2 import gold as gold_for  # noqa: F401  (re-exported for converters)
+from ..data.decision_v2 import question
 from .action_vocab import FRAME_NOTE, MOVE, PRIMITIVES, classify_motion, primitive_text
 
 SCHEMA_VERSION = "1.0"
@@ -188,3 +192,151 @@ def make_record(source, split, rec_id, image, state, qtype, question, options, a
 
 
 assert set(p for p in S1_ACTION_IDS.values() if p) == set(PRIMITIVES)
+
+
+# --- Schema v2 (src/data/decision_v2.py) ------------------------------------
+# One record per decision point. The state is given as named text fields and
+# every option carries a description, as in System1-Arena. S1 and S2 build
+# their records only through these helpers so the wording stays identical.
+PRIMITIVE_IDS = {"forward": "move_forward", "backward": "move_backward", "left": "move_left",
+                 "right": "move_right", "up": "move_up", "down": "move_down",
+                 "open": "open_gripper", "close": "close_gripper"}
+ID_TO_PRIMITIVE = {v: k for k, v in PRIMITIVE_IDS.items()}
+PRIMITIVE_DESCRIPTIONS = {
+    "forward": "Move the gripper about 2 cm or more forward, away from the robot base.",
+    "backward": "Move the gripper about 2 cm or more backward, toward the robot base.",
+    "left": "Move the gripper about 2 cm or more to the robot's left.",
+    "right": "Move the gripper about 2 cm or more to the robot's right.",
+    "up": "Raise the gripper about 2 cm or more, away from the table.",
+    "down": "Lower the gripper about 2 cm or more, toward the table.",
+    "open": "Open the gripper to release what it holds.",
+    "close": "Close the gripper to grasp what is between its fingers.",
+}
+FRAME_NOTE_V2 = FRAME_NOTE + " Up is away from the table."
+HISTORY_DECISIONS = 5  # previous decision windows listed in the state
+NO_CLEAR_MOTION = "no clear motion"
+
+NEXT_ACTION_INSTRUCTIONS = (
+    "A robot arm with a parallel gripper is carrying out the task shown in the image. Each option is "
+    f"what the robot does during the next {DECISION_SECONDS} seconds. {FRAME_NOTE_V2} "
+    "Which option should the robot do next to make progress on the task?")
+
+PROGRESS_INSTRUCTIONS = (
+    "The robot arm is carrying out the task shown in the image. How far along is it in the "
+    "episode that completes the task?")
+PROGRESS_LEVELS = [
+    "Just started: less than 20 % of the episode has passed.",
+    "Early: 20 to 40 % of the episode has passed.",
+    "Midway: 40 to 60 % of the episode has passed.",
+    "Late: 60 to 80 % of the episode has passed.",
+    "Almost done: more than 80 % of the episode has passed.",
+]
+
+CANDIDATE_SCORE_LEVELS = [
+    "It moves away from completing the task.",
+    "It makes no clear difference.",
+    "It brings the robot slightly closer to completing the task.",
+    "It brings the robot much closer to completing the task.",
+]
+
+
+def legal_primitives(gripper_closed):
+    """Every primitive except the gripper action that would change nothing."""
+    no_op = "close" if gripper_closed else "open"
+    return [p for p in PRIMITIVES if p != no_op]
+
+
+def history_text(previous):
+    """previous: primitives (None = no clear motion) of the earlier windows, oldest first.
+
+    previous=None means the history is unknown (e.g. an S1 state restored mid-episode).
+    """
+    if previous is None:
+        return "not recorded"
+    recent = previous[-HISTORY_DECISIONS:]
+    if not recent:
+        return "none"
+    return "\n".join(f"{i}. {primitive_text(p) if p else NO_CLEAR_MOTION}"
+                     for i, p in enumerate(recent, 1))
+
+
+def robot_state_fields(instruction, closedness, previous):
+    return {"task": normalize_instruction(instruction),
+            "gripper": gripper_text(closedness),
+            "previous_actions": history_text(previous)}
+
+
+def next_action_question(primitives):
+    """Choice over the given primitives, in canonical order, with their descriptions."""
+    order = [p for p in PRIMITIVES if p in set(primitives)]
+    return question("choice", NEXT_ACTION_INSTRUCTIONS,
+                    {PRIMITIVE_IDS[p]: PRIMITIVE_DESCRIPTIONS[p] for p in order})
+
+
+def should_question_name(primitive):
+    return f"should_{PRIMITIVE_IDS[primitive]}"
+
+
+def should_question(primitive):
+    return question("noul", f"Should the robot {primitive_text(primitive)} during the next "
+                            f"{DECISION_SECONDS} seconds to make progress on the task? {FRAME_NOTE_V2}")
+
+
+def progress_question():
+    return question("score", PROGRESS_INSTRUCTIONS, list(PROGRESS_LEVELS))
+
+
+def progress_level(step, episode_length):
+    """Time-based progress level 0..4 (phase-based levels would need gripper events)."""
+    frac = step / max(episode_length, 1)
+    return min(len(PROGRESS_LEVELS) - 1, int(frac * len(PROGRESS_LEVELS)))
+
+
+def candidate_score_name(primitive):
+    return f"score_{PRIMITIVE_IDS[primitive]}"
+
+
+def candidate_score_level(score, wrong_margin, strong):
+    """Map an S1 teacher score (mm-based units) to CANDIDATE_SCORE_LEVELS."""
+    if score <= -wrong_margin:
+        return 0
+    if score < wrong_margin:
+        return 1
+    return 2 if score < strong else 3
+
+
+def candidate_score_question(primitive):
+    return question("score", f"If the robot were to {primitive_text(primitive)} for the next "
+                             f"{DECISION_SECONDS} seconds, how would that change its progress on the "
+                             f"task? {FRAME_NOTE_V2}", list(CANDIDATE_SCORE_LEVELS))
+
+
+class NoulBalancer:
+    """Choose the primitive of the "no" Noul question of each decision.
+
+    The "yes" question is always about the executed primitive, so a random
+    "no" would give every primitive its own yes-rate, readable from the
+    question text alone. Greedily picking, among the clearly wrong
+    primitives, the one with the largest (yes - no) deficit keeps every
+    primitive asked about with "yes" about as often as with "no".
+    """
+
+    def __init__(self, rng):
+        self.rng = rng  # numpy Generator
+        self.yes = collections.Counter()
+        self.no = collections.Counter()
+
+    def __call__(self, answer, wrong):
+        self.yes[answer] += 1
+        deficit = {p: self.yes[p] - self.no[p] for p in wrong}
+        best = max(deficit.values())
+        ties = [p for p in wrong if deficit[p] == best]
+        pick = ties[int(self.rng.integers(len(ties)))]
+        self.no[pick] += 1
+        return pick
+
+
+def robot_record(source, split, rec_id, image, state_vector, fields, questions, golds, meta):
+    """A v2 record for one robot-action decision point (S1 or S2)."""
+    return make_record_v2(source, split, rec_id, image, fields, questions, golds,
+                          state_vector=state_vector, meta=meta)

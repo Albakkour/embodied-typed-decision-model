@@ -7,7 +7,6 @@ import torch
 from .calibration import fit_temperature, softmax
 from .metrics import score_errors, summarize
 from .model import decision_logits
-from .prompting import score_bin_centers
 
 
 def to_device(batch, device):
@@ -55,6 +54,7 @@ def report(rows, temperatures=None):
         stats = summarize(probs, [r["target_index"] for r in rs])
         if rs[0]["qtype"] == "score":
             # Accuracy here means hitting the nearest bin; MAE is the real metric.
-            stats.update(score_errors(probs, [float(r["answer"]) for r in rs], score_bin_centers()))
+            # v1 uses 10 bins, v2 a per-question number of levels: centers follow len(probs).
+            stats.update(score_errors(probs, [r["score_value"] for r in rs]))
         out[name] = stats
     return out
