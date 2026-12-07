@@ -104,7 +104,9 @@ def main():
     ap.add_argument("--image-prefix", default="libero")
     ap.add_argument("--flip", choices=("none", "vertical", "rotate180"), default="vertical",
                     help="physics_preview.save_image() stores raw OpenGL frames, which are "
-                         "upside down; use 'none' once the generator flips them itself")
+                         "upside down; use 'none' once the generator flips them itself. 'vertical' "
+                         "gives the true camera view; 'rotate180' (the openvla LIBERO RLDS "
+                         "convention) gives a left-right mirrored one")
     ap.add_argument("--wrong-margin", type=float, default=5.0,
                     help="teacher-score gap (mm-based units) below the target that makes a candidate wrong")
     ap.add_argument("--score-scale-mm", type=float, default=None,

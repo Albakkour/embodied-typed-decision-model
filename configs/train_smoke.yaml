@@ -26,7 +26,7 @@ data:
   image_roots:
     droid: out/s2/droid_100
     rt1: out/s2/rt1
-    libero: out/s1/libero_demo
+    libero: out/v2/s1/libero_demo   # same file names; mirrored back to the true camera view
   streams:
     S1:
       weight: 0.2

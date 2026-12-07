@@ -26,7 +26,7 @@ data:
     bridge: out/s2/bridge
     rt1: out/s2/rt1
     droid: out/s2/droid_100
-    libero: out/s1/libero_demo
+    libero: out/v2/s1/libero_demo   # same file names; mirrored back to the true camera view
     robovqa: out/s3/robovqa         # last frame of each clip (scripts/convert_robovqa.py)
     ebman: data/eb_man_traj         # extracted with scripts/extract_zip_images.py
     ebalfred: data/eb_alfred_traj   # extracted with scripts/extract_zip_images.py
