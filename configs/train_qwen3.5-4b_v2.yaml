@@ -53,6 +53,7 @@ data:
     S3:
       weight: 0.2
       files: [out/v2/s3/robovqa/decisions_train.jsonl, out/v2/s3/robovqa/decisions_test.jsonl,
+              out/v2/s3/robovqa/decisions_test_heldout.jsonl,   # held-out goals (convert_robovqa.py --holdout-goals 15)
               out/v2/s3/ebman/decisions_train.jsonl, out/v2/s3/ebman/decisions_test.jsonl,
               out/v2/s3/eb_alfred/decisions_train.jsonl, out/v2/s3/eb_alfred/decisions_test.jsonl]
     S4:

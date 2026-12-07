@@ -21,15 +21,22 @@ clip, never a near-duplicate of the answer (word Jaccard >= 0.6), one from
 another clip with the same goal when possible, the rest of similar length and
 drawn in proportion to how often each text is an answer (no option-text prior).
 
-Splits: official train shards -> train, official val shards -> test.
+Splits: official val shards -> test (meta.test_set = "official_val", decisions_test.jsonl).
+The official val is small (9 shards), so --holdout-goals P moves the train clips of about P %
+of the GOALS to a second test file (meta.test_set = "heldout_goals",
+decisions_test_heldout.jsonl): no held-out goal appears in train, and each side draws its
+distractors only from its own clips. Paraphrased goals (>= 80 % shared content words) are grouped
+and held out together. Clips without a known goal stay in train. Scenes can still
+repeat across goals (RoboVQA has no scene id), so this split is not scene-disjoint.
 
 Usage:
     .venv/bin/python -I <repo>/scripts/convert_robovqa.py data/s3_robovqa out/v2/s3/robovqa \
-        [--img-dir out/s3/robovqa/img]
+        [--img-dir out/s3/robovqa/img] [--holdout-goals 15]
 """
 import argparse
 import collections
 import glob
+import hashlib
 import io
 import json
 import os
@@ -144,8 +151,41 @@ class DistractorPool:
         return chosen if len(chosen) == N_OPTIONS - 1 else None
 
 
-def convert_split(shards, split, out_path, img_dir, rng, stats):
-    clips = list(read_clips(shards))
+STOPWORDS = {"please", "the", "a", "an", "can", "you", "to", "of", "and", "then", "on", "in", "into", "from"}
+GOAL_JACCARD = 0.8
+
+
+def goal_words(goal):
+    return frozenset(w for w in normalize(goal).split() if w not in STOPWORDS)
+
+
+def goal_groups(goals):
+    """normalized goal -> group id; goals sharing >= GOAL_JACCARD of their content words are one group
+    (paraphrases such as "remove the cans from the rack" / "remove cans from the rack")."""
+    goals = sorted({normalize(g) for g in goals})
+    parent = {g: g for g in goals}
+
+    def find(g):
+        while parent[g] != g:
+            parent[g] = parent[parent[g]]
+            g = parent[g]
+        return g
+
+    words = {g: goal_words(g) for g in goals}
+    for i, a in enumerate(goals):
+        for b in goals[i + 1:]:
+            wa, wb = words[a], words[b]
+            if wa and wb and len(wa & wb) / len(wa | wb) >= GOAL_JACCARD:
+                parent[find(a)] = find(b)
+    return {g: find(g) for g in goals}
+
+
+def group_bucket(group):
+    return int(hashlib.md5(group.encode()).hexdigest(), 16) % 100
+
+
+def convert_clips(clips, split, test_set, out_path, img_dir, rng, stats):
+    tag = test_set or split
     pool = DistractorPool(rng)
     for _, _, qas in clips:
         goal = clip_goal(qas)
@@ -161,7 +201,7 @@ def convert_split(shards, split, out_path, img_dir, rng, stats):
             for k, (task, q, a) in enumerate(qas):
                 fam = family(task)
                 if fam not in KEPT:
-                    stats[f"dropped:{fam}"] += 1
+                    stats[f"{tag}:dropped:{fam}"] += 1
                     continue
                 dup = (fam, normalize(q), normalize(a))
                 if dup in seen:
@@ -195,7 +235,7 @@ def convert_split(shards, split, out_path, img_dir, rng, stats):
                     text = f"{AGENT} Is the action '{what}' possible for it right now?"
                 questions[name] = question("noul", text)
                 golds[name] = gold(ans)
-                stats[f"{split}:noul_{ans}"] += 1
+                stats[f"{tag}:noul_{ans}"] += 1
             if not questions:
                 continue
             path = os.path.join(img_dir, f"{uid}.jpg")
@@ -204,13 +244,15 @@ def convert_split(shards, split, out_path, img_dir, rng, stats):
                 img.thumbnail((IMG_SIZE, IMG_SIZE))
                 img.save(path, quality=90)
             state = {"goal": goal} if goal else {}
+            meta = {"episode": uid, "tasks": sorted({t for t, _, _ in qas})}
+            if test_set:
+                meta["test_set"] = test_set
             rec = make_record("S3/robovqa", split, f"robovqa-{uid}", f"robovqa:img/{uid}.jpg", state,
-                              questions, golds, meta={"episode": uid,
-                                                      "tasks": sorted({t for t, _, _ in qas})})
+                              questions, golds, meta=meta)
             out.write(dumps(rec) + "\n")
-            stats[f"{split}:records"] += 1
+            stats[f"{tag}:records"] += 1
             for q in questions.values():
-                stats[f"{split}:{q['type']}"] += 1
+                stats[f"{tag}:{q['type']}"] += 1
 
 
 def main():
@@ -218,16 +260,34 @@ def main():
     ap.add_argument("src_dir")
     ap.add_argument("out_dir")
     ap.add_argument("--img-dir", default=None)
+    ap.add_argument("--holdout-goals", type=float, default=0.0,
+                    help="percent of train goals moved to decisions_test_heldout.jsonl")
     args = ap.parse_args()
     img_dir = args.img_dir or os.path.join(args.out_dir, "img")
     os.makedirs(img_dir, exist_ok=True)
     os.makedirs(args.out_dir, exist_ok=True)
     rng = random.Random(0)
     stats = collections.Counter()
-    for split, pattern in (("train", "train.tfrecord-*"), ("test", "val.tfrecord-*")):
-        shards = sorted(glob.glob(os.path.join(args.src_dir, pattern)))
-        stats[f"{split}:shards"] = len(shards)
-        convert_split(shards, split, os.path.join(args.out_dir, f"decisions_{split}.jsonl"), img_dir, rng, stats)
+    train_shards = sorted(glob.glob(os.path.join(args.src_dir, "train.tfrecord-*")))
+    val_shards = sorted(glob.glob(os.path.join(args.src_dir, "val.tfrecord-*")))
+    stats["train:shards"], stats["official_val:shards"] = len(train_shards), len(val_shards)
+    clips = list(read_clips(train_shards))
+    group = goal_groups(g for c in clips for g in [clip_goal(c[2])] if g)
+    train, held = [], []
+    for clip in clips:
+        goal = clip_goal(clip[2])
+        is_held = goal and group_bucket(group[normalize(goal)]) < args.holdout_goals
+        (held if is_held else train).append(clip)
+    held_groups = {group[normalize(clip_goal(c[2]))] for c in held}
+    assert not held_groups & {group[normalize(g)] for c in train for g in [clip_goal(c[2])] if g}
+    stats["heldout_goals:goal_groups"] = len(held_groups)
+    stats["heldout_goals:goals"] = len({normalize(clip_goal(c[2])) for c in held})
+    out = lambda name: os.path.join(args.out_dir, name)  # noqa: E731
+    convert_clips(train, "train", None, out("decisions_train.jsonl"), img_dir, rng, stats)
+    convert_clips(list(read_clips(val_shards)), "test", "official_val", out("decisions_test.jsonl"),
+                  img_dir, rng, stats)
+    if held:
+        convert_clips(held, "test", "heldout_goals", out("decisions_test_heldout.jsonl"), img_dir, rng, stats)
     with open(os.path.join(args.out_dir, "stats.json"), "w") as f:
         json.dump(dict(sorted(stats.items())), f, indent=1)
     print(json.dumps(dict(sorted(stats.items())), indent=1))

@@ -15,7 +15,7 @@ R=embodied-typed-decision-model/scripts
     --exclude-audit out/audit/bridge_label_audit.json
 .venv/bin/python -I $R/convert_rlds_actions.py rt1 data/s2/rt1 out/v2/s2/rt1 --img-dir out/s2/rt1/img
 .venv/bin/python -I $R/convert_rlds_actions.py libero data/s1/libero_rlds out/v2/s1/libero_demo --img-dir out/s1/libero_demo/img
-.venv/bin/python -I $R/convert_robovqa.py data/s3_robovqa out/v2/s3/robovqa --img-dir out/s3/robovqa/img
+.venv/bin/python -I $R/convert_robovqa.py data/s3_robovqa out/v2/s3/robovqa --img-dir out/s3/robovqa/img --holdout-goals 15
 .venv/bin/python -I $R/convert_ebman.py data/eb_man_traj/eb-man_dataset_multi_step.json out/v2/s3/ebman
 .venv/bin/python -I $R/convert_eb_alfred.py data/eb_alfred_traj/eb-alfred_dataset_multi_step.json out/v2/s3/eb_alfred
 .venv/bin/python -I $R/convert_s4.py data/s4 out/v2/s4

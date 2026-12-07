@@ -75,7 +75,7 @@ Config keys (v2 only):
 | S1 simulated candidates | `convert_s1_samples.py` | same (history "none" at step 0, else "not recorded") | next_action over target + every candidate verified wrong; should_*; score_<candidate> with `--score-scale-mm` | (teammate's data) |
 | S2 Bridge | `convert_rlds_actions.py bridge` | task, gripper, previous_actions | next_action (all 7 legal primitives), should_*, progress | 16,194 / 2,192 |
 | S2 RT-1 | `convert_rlds_actions.py rt1` | same | same | 41,430 / 4,480 |
-| S3 RoboVQA | `convert_robovqa.py` | goal | next_step_k (4 options), task_completed_k, action_possible_k | 37,782 / 846 |
+| S3 RoboVQA | `convert_robovqa.py --holdout-goals 15` | goal | next_step_k (4 options), task_completed_k, action_possible_k | 35,231 / 846 official + 2,551 held-out goals |
 | S3 EB-Man | `convert_ebman.py` | instruction, objects (+ coordinates), coordinates note, gripper, previous_actions | next_target (all objects), should_* | 831 / 76 |
 | S3 EB-ALFRED | `convert_eb_alfred.py` | instruction, skills (rules), executed_skills_with_feedback (last 15) | next_skill (10 options), skill_possible (balanced), task_completed (per episode) | 21,405 / 3,447 |
 | S4 | `convert_s4.py` | goal / passage / question / sentence_1 + sentence_2 | better_solution, answer, correct_answer, similarity (6 levels, soft `dist`) | 41,957 / 11,232 |
@@ -93,6 +93,11 @@ Changes against v1 besides the format:
   balanced yes/no, and task_completed uses failed episodes too.
 - **STS-B:** score with 6 described levels; the annotator mean goes into `dist`.
 - **DROID** is not converted to v2 for training (exterior camera; see the data workspace README).
+- **RoboVQA held-out test:** the official val gives only 200 choice / 753 noul questions, so
+  `convert_robovqa.py --holdout-goals 15` moves the train clips of ~15 % of the goal groups
+  (paraphrases with >= 80 % shared content words are one group) to `decisions_test_heldout.jsonl`:
+  96 goal groups, 2,565 choice / 4,378 noul questions (60 % "yes"). No held-out goal is closer than
+  0.79 word Jaccard to a train goal; scenes can still repeat (RoboVQA has no scene id).
 - **Bridge label audit:** first vs last frame of 100 random episodes, judged by eye: 87 match the
   instruction, 8 cannot be judged, 2 show no visible change, 3 have a wrong instruction (reversed,
   unrelated, or about another object). `convert_rlds_actions.py --exclude-audit` drops the
