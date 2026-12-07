@@ -93,6 +93,12 @@ Changes against v1 besides the format:
   balanced yes/no, and task_completed uses failed episodes too.
 - **STS-B:** score with 6 described levels; the annotator mean goes into `dist`.
 - **DROID** is not converted to v2 for training (exterior camera; see the data workspace README).
+- **Bridge label audit:** first vs last frame of 100 random episodes, judged by eye: 87 match the
+  instruction, 8 cannot be judged, 2 show no visible change, 3 have a wrong instruction (reversed,
+  unrelated, or about another object). `convert_rlds_actions.py --exclude-audit` drops the
+  "wrong_label" and "no_change" episodes of `out/audit/bridge_label_audit.json` (6 with the one found
+  by hand). Neither the first/last pixel difference nor the gripper closure separates the no-change
+  episodes, so there is no automatic filter yet.
 
 ## Rule for dropping data, and results
 

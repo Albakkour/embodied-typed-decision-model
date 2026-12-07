@@ -11,7 +11,8 @@ flattens every record into one example per question; v1 files (one question per 
 Converters (run them with the TensorFlow environment of the data workspace, which holds `data/` and `out/`):
 ```bash
 R=embodied-typed-decision-model/scripts
-.venv/bin/python -I $R/convert_rlds_actions.py bridge data/s2/bridge out/v2/s2/bridge --img-dir out/s2/bridge/img
+.venv/bin/python -I $R/convert_rlds_actions.py bridge data/s2/bridge out/v2/s2/bridge --img-dir out/s2/bridge/img \
+    --exclude-audit out/audit/bridge_label_audit.json
 .venv/bin/python -I $R/convert_rlds_actions.py rt1 data/s2/rt1 out/v2/s2/rt1 --img-dir out/s2/rt1/img
 .venv/bin/python -I $R/convert_rlds_actions.py libero data/s1/libero_rlds out/v2/s1/libero_demo --img-dir out/s1/libero_demo/img
 .venv/bin/python -I $R/convert_robovqa.py data/s3_robovqa out/v2/s3/robovqa --img-dir out/s3/robovqa/img

@@ -26,6 +26,8 @@ Usage (TensorFlow environment, from the data workspace):
     .venv/bin/python -I <repo>/scripts/convert_rlds_actions.py bridge data/s2/bridge out/v2/s2/bridge \
         [--img-dir out/s2/bridge/img] [--max-episodes N]
 `--img-dir` reuses images written by an earlier run (only missing ones are saved).
+`--exclude-audit <audit.json>` drops the episodes a manual audit marked as "wrong_label" or
+"no_change" (e.g. out/audit/bridge_label_audit.json in the data workspace).
 """
 import argparse
 import collections
@@ -115,6 +117,14 @@ def window_labels(ep, horizon):
     return out
 
 
+def load_audit_exclusions(path):
+    """Episode ids an audit marked with one of its `exclude_verdicts` (inside and outside the sample)."""
+    audit = json.load(open(path))
+    bad = set(audit.get("exclude_verdicts", ["wrong_label", "no_change"]))
+    rows = audit.get("episodes", []) + audit.get("outside_sample", [])
+    return {r["episode"] for r in rows if r.get("verdict") in bad}
+
+
 def save_image(data, path):
     if os.path.exists(path):
         return
@@ -136,7 +146,9 @@ def main():
     ap.add_argument("out_dir")
     ap.add_argument("--img-dir", default=None, help="image folder (default <out_dir>/img)")
     ap.add_argument("--max-episodes", type=int, default=None)
+    ap.add_argument("--exclude-audit", default=None, help="audit JSON with episodes to drop")
     args = ap.parse_args()
+    excluded = load_audit_exclusions(args.exclude_audit) if args.exclude_audit else set()
 
     cfg = SOURCES[args.source]
     H = cfg["horizon"]
@@ -167,6 +179,9 @@ def main():
                 continue
             if not ep["instruction"]:
                 stats["episodes_no_instruction"] += 1
+                continue
+            if ep_id in excluded:
+                stats["episodes_excluded_by_audit"] += 1
                 continue
             split = episode_split(file_split, ep_id)
             windows = window_labels(ep, H)
