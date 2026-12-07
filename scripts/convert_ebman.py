@@ -38,8 +38,9 @@ TOL = 3
 MAX_OPTIONS = 10
 HISTORY = 5
 OBJECTS_RE = re.compile(r"Input: (\{.*?\})\s*\n")
-COORDINATES_NOTE = ("x, y and z are discrete positions from 0 to 100 over the table workspace; "
-                    "the objects are numbered in the image.")
+# Only the first image of each plan (step_<k>_input.png) shows the object numbers and the
+# coordinate frame; later images do not, so the note does not promise numbers in the image.
+COORDINATES_NOTE = "x, y and z are discrete positions from 0 to 100 over the table workspace."
 NEXT_TARGET_INSTRUCTIONS = ("A robot arm with a gripper is carrying out the instruction on the objects "
                             "shown in the image. Which object should the gripper move to next?")
 

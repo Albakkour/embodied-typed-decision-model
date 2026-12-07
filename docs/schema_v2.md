@@ -75,10 +75,10 @@ Config keys (v2 only):
 | S1 simulated candidates | `convert_s1_samples.py` | same (history "none" at step 0, else "not recorded") | next_action over target + every candidate verified wrong; should_*; score_<candidate> with `--score-scale-mm` | (teammate's data) |
 | S2 Bridge | `convert_rlds_actions.py bridge` | task, gripper, previous_actions | next_action (all 7 legal primitives), should_*, progress | 16,194 / 2,192 |
 | S2 RT-1 | `convert_rlds_actions.py rt1` | same | same | 41,430 / 4,480 |
-| S3 RoboVQA | `convert_robovqa.py --holdout-goals 15` | goal | next_step_k (4 options), task_completed_k, action_possible_k | 35,231 / 846 official + 2,551 held-out goals |
+| S3 RoboVQA | `convert_robovqa.py --holdout-goals 15` | none (the goal is in the next_step instructions) | next_step_k (4 options), task_completed_k, action_possible_k | 35,231 / 846 official + 2,551 held-out goals |
 | S3 EB-Man | `convert_ebman.py` | instruction, objects (+ coordinates), coordinates note, gripper, previous_actions | next_target (all objects), should_* | 831 / 76 |
 | S3 EB-ALFRED | `convert_eb_alfred.py` | instruction, skills (rules), executed_skills_with_feedback (last 15) | next_skill (10 options), skill_possible (balanced), task_completed (per episode) | 21,405 / 3,447 |
-| S4 | `convert_s4.py` | goal / passage / question / sentence_1 + sentence_2 | better_solution, answer, correct_answer, similarity (6 levels, soft `dist`) | 41,957 / 11,232 |
+| S4 | `convert_s4.py` | goal / passage / question / sentence_1 + sentence_2 | better_solution, answer, correct_answer, similarity (6 levels, soft `dist`) | 41,941 / 11,232 |
 
 Changes against v1 besides the format:
 - **S1/S2:** every legal primitive is offered (the `DistractorSampler` pair trick is no longer
@@ -92,12 +92,30 @@ Changes against v1 besides the format:
   "find" answers are kept with probability 0.5 (47 % -> 30 % of next_skill), skill_possible is
   balanced yes/no, and task_completed uses failed episodes too.
 - **STS-B:** score with 6 described levels; the annotator mean goes into `dist`.
+- **RoboVQA goal:** only some clips have a long-horizon goal, and those clips ask other noul
+  questions (about the goal's next step: possible = yes, completed = no) than clips without one
+  (about the clip's own task: completed = yes, or a random action: possible = no). With the goal as
+  a state field, its mere presence answered action_possible 99 % and task_completed 94 % of train.
+  The state is now empty for every RoboVQA record; the goal is written into the next_step
+  instructions ("... working toward the goal '<goal>' ...") and kept in `meta.goal`.
+- **LIBERO images:** `openvla/modified_libero_rlds` stores the simulator renders rotated by 180
+  degrees, but the raw renders are only upside down, so the RLDS images were left-right mirrored
+  (the robot's left showed on the image left although the camera faces the robot; checked against
+  the raw HDF5 renders). `convert_rlds_actions.py libero` mirrors them back into
+  `out/v2/s1/libero_demo/img`; the v1 images in `out/s1/libero_demo/img` are still mirrored.
+- **EB-Man coordinates note:** only the first image of each plan shows the object numbers, so the
+  note no longer says "the objects are numbered in the image".
+- **S4 duplicates:** the 16 train questions that also appear in test (same normalized text and
+  options, e.g. one ARC question under two ids) are dropped from train.
 - **DROID** is not converted to v2 for training (exterior camera; see the data workspace README).
 - **RoboVQA held-out test:** the official val gives only 200 choice / 753 noul questions, so
   `convert_robovqa.py --holdout-goals 15` moves the train clips of ~15 % of the goal groups
   (paraphrases with >= 80 % shared content words are one group) to `decisions_test_heldout.jsonl`:
-  96 goal groups, 2,565 choice / 4,378 noul questions (60 % "yes"). No held-out goal is closer than
-  0.79 word Jaccard to a train goal; scenes can still repeat (RoboVQA has no scene id).
+  96 goal groups, 2,565 choice questions. Its clips all have a goal, so the noul labels were skewed
+  (action_possible 99 % yes, task_completed 12 % yes; a constant answer got 88 %); they are
+  subsampled to 50/50 per family: 498 noul questions (action_possible 20/20, task_completed
+  229/229). No held-out goal is closer than 0.79 word Jaccard to a train goal; scenes can still
+  repeat (RoboVQA has no scene id).
 - **Bridge label audit:** first vs last frame of 100 random episodes, judged by eye: 87 match the
   instruction, 8 cannot be judged, 2 show no visible change, 3 have a wrong instruction (reversed,
   unrelated, or about another object). `convert_rlds_actions.py --exclude-audit` drops the
@@ -109,7 +127,8 @@ Changes against v1 besides the format:
 
 A question family stays in training only if its best text-only baseline
 (`scripts/check_text_shortcuts.py`: option prior, prior conditioned on the gripper and the last
-history line, word overlap) is at most **chance + 15 points** on test.
+history line, prior conditioned on which state fields are present, word overlap with the state and
+question text) is at most **chance + 15 points** on test.
 
 | Family | Chance | Best text-only, full state | Without `previous_actions` | Decision |
 |---|---|---|---|---|
@@ -118,8 +137,9 @@ history line, word overlap) is at most **chance + 15 points** on test.
 | S1 LIBERO next_action | 14 % | 60 % | 29 % | keep, hide history |
 | S1/S2 should | 50 % | 70-81 % | 52-59 % | keep, hide history |
 | S1/S2 progress | 20 % | 42-68 % | 39-41 % (gripper field) | **exclude** |
-| RoboVQA next_step | 25 % | 38 % | n/a | keep |
-| RoboVQA task_completed / action_possible | 50 % | 52 % / 54 % | n/a | keep |
+| RoboVQA next_step | 25 % | 37 % | n/a | keep |
+| RoboVQA task_completed / action_possible, goal as a state field | 50 % | 61 % / 68 % (field presence) | n/a | goal moved out of the state |
+| RoboVQA task_completed / action_possible, empty state | 50 % | 52 % / 54 % | n/a | keep |
 | EB-Man next_target / should | 28 % / 50 % | 40 % / 45 % | n/a | keep |
 | EB-ALFRED next_skill | 10 % | 76 % | 45 % (prior only) | **exclude** |
 | EB-ALFRED skill_possible | 50 % | 78 % | 77 % | **exclude** |
@@ -130,6 +150,18 @@ Reading: the action history is a strong shortcut for real-robot actions (repeati
 primitive already answers about half of next_action), so it stays in the records but is hidden by
 `configs/*_v2.yaml`. EB-ALFRED is solvable from text (System1-Arena itself uses it as a text-only
 task), so it is excluded from training; its records stay available for text evaluation.
+
+## Validation
+
+`scripts/validate_decisions.py` checks every v2 file and writes `out/audit/validation_report.json`
+in the data workspace: schema, unique ids, images, counts against `stats.json`; episodes, goals
+and S4 questions shared between splits (also the loader's train/val/test); correct option text in
+the visible state or instructions; S1/S2 labels against the displacement and gripper change to the
+next window (100 % within the 4-decimal rounding of `state_vector`, on the ~60 % of windows whose
+next window is kept), EB-Man labels against the original actions and S4 labels against the
+official files (both 100 %); yes/no balance; the shortcut rule; and `load_splits` with the 4B
+config. A manual look at 49 montages is in `out/audit/visual_sample_audit.json` (it found the
+LIBERO mirror and the EB-Man numbers).
 
 ## Open points
 

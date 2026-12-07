@@ -25,7 +25,7 @@ data:
   image_roots:                      # v2 records reuse the images written by the v1 converters
     bridge: out/s2/bridge
     rt1: out/s2/rt1
-    libero: out/s1/libero_demo
+    libero: out/v2/s1/libero_demo   # images mirrored back to the true camera view (convert_rlds_actions.py)
     robovqa: out/s3/robovqa         # last frame of each clip
     ebman: data/eb_man_traj         # extracted with scripts/extract_zip_images.py (data workspace)
     ebalfred: data/eb_alfred_traj   # idem; only used if EB-ALFRED is not excluded

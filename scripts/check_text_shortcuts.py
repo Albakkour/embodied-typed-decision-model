@@ -11,7 +11,9 @@ should_<x> folded into "should".
   context   the same prior, conditioned on the most recent context the state gives:
             the gripper field and the LAST line of the action history
             (previous_actions / executed_skills_with_feedback). Falls back to `prior`.
-  overlap   choice only: share of the option's words already in the state text
+  fields    the same prior, conditioned on WHICH state fields are present (e.g. a RoboVQA
+            record with or without a goal). Falls back to `prior`.
+  overlap   choice only: share of the option's words already in the state or question text
 
 Rule (docs/schema_v2.md): a family stays in training only if the best blind
 baseline is at most chance + 15 points on test.
@@ -67,18 +69,27 @@ def context_key(q):
     return (fields.get("gripper", ""), norm(last))
 
 
+def fields_key(q):
+    return tuple(sorted(k for k, v in q["state_fields"].items() if v and v.strip()))
+
+
 def evaluate(train, test):
     seen, hits = collections.Counter(), collections.Counter()
     cseen, chits = collections.Counter(), collections.Counter()
+    fseen, fhits = collections.Counter(), collections.Counter()
     for q in train:
         opts, ans = option_texts(q)
-        ck = context_key(q)
+        ck, fk = context_key(q), fields_key(q)
         for o in opts:
             k = prior_key(q, o)
             seen[k] += 1
             hits[k] += o == ans
             cseen[(ck, k)] += 1
             chits[(ck, k)] += o == ans
+            # noul/score: the label alone (not the question text) per set of present fields
+            gk = norm(o) if q["qtype"] == "choice" else o
+            fseen[(fk, gk)] += 1
+            fhits[(fk, gk)] += o == ans
 
     def prior(q, o):
         k = prior_key(q, o)
@@ -90,13 +101,20 @@ def evaluate(train, test):
             return prior(q, o) - 1.0  # below every conditioned score
         return chits[k] / cseen[k] + 1e-3 * prior(q, o)
 
+    def fields(q, o):
+        k = (fields_key(q), norm(o) if q["qtype"] == "choice" else o)
+        if fseen[k] < 3:
+            return prior(q, o) - 1.0
+        return fhits[k] / fseen[k] + 1e-3 * prior(q, o)
+
     def overlap(q, o):
-        state = norm(" ".join(q["state_fields"].values()))
+        # the question text counts too: some instructions carry context (RoboVQA goal)
+        state = norm(" ".join(q["state_fields"].values()) + " " + q["question"])
         ow = set(norm(o).split())
         return len(ow & set(state.split())) / max(len(ow), 1)
 
     rng = random.Random(0)
-    scorers = {"prior": prior, "context": context}
+    scorers = {"prior": prior, "context": context, "fields": fields}
     if test and test[0]["qtype"] == "choice":
         scorers["overlap"] = overlap
     res = {"n_test": len(test),

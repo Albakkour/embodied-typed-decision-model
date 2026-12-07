@@ -14,7 +14,7 @@ R=embodied-typed-decision-model/scripts
 .venv/bin/python -I $R/convert_rlds_actions.py bridge data/s2/bridge out/v2/s2/bridge --img-dir out/s2/bridge/img \
     --exclude-audit out/audit/bridge_label_audit.json
 .venv/bin/python -I $R/convert_rlds_actions.py rt1 data/s2/rt1 out/v2/s2/rt1 --img-dir out/s2/rt1/img
-.venv/bin/python -I $R/convert_rlds_actions.py libero data/s1/libero_rlds out/v2/s1/libero_demo --img-dir out/s1/libero_demo/img
+.venv/bin/python -I $R/convert_rlds_actions.py libero data/s1/libero_rlds out/v2/s1/libero_demo   # images mirrored, own img/ folder
 .venv/bin/python -I $R/convert_robovqa.py data/s3_robovqa out/v2/s3/robovqa --img-dir out/s3/robovqa/img --holdout-goals 15
 .venv/bin/python -I $R/convert_ebman.py data/eb_man_traj/eb-man_dataset_multi_step.json out/v2/s3/ebman
 .venv/bin/python -I $R/convert_eb_alfred.py data/eb_alfred_traj/eb-alfred_dataset_multi_step.json out/v2/s3/eb_alfred
@@ -31,6 +31,12 @@ Text-only shortcut check (the rule for keeping a question family is in `docs/sch
 ```
 Families that fail it are left out with `data.exclude_questions`, and state fields that give the
 answer away are removed from the prompt with `data.hide_state_fields` (see `configs/*_v2.yaml`).
+
+Validation of all v2 files (integrity, split leaks, answer leaks, labels against the source data,
+the shortcut rule and the loader; torch environment, about 2 minutes, exit code 1 on any failure):
+```bash
+env -u PYTHONPATH .venv-train/bin/python scripts/validate_decisions.py   # -> ../out/audit/validation_report.json
+```
 
 ## Training (LoRA on Qwen3.5)
 

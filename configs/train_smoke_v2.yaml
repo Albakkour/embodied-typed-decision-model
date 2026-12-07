@@ -26,7 +26,7 @@ data:
   image_roots:                  # v2 records reuse the images written by the v1 converters
     bridge: out/s2/bridge
     rt1: out/s2/rt1
-    libero: out/s1/libero_demo
+    libero: out/v2/s1/libero_demo   # images mirrored back to the true camera view (convert_rlds_actions.py)
     robovqa: out/s3/robovqa
     ebman: data/eb_man_traj
   # Schema v2 (docs/schema_v2.md): one line = several questions, flattened by the loader.

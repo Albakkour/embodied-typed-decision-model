@@ -3,7 +3,12 @@
 Image: the LAST of the 16 frames of each clip (the moment the question is
 asked), saved as JPEG. No video is needed.
 
-  state   goal: the clip's long-horizon goal ("Current goal is: ..."), when known
+  state   empty for every record. The clip's long-horizon goal ("Current goal is: ...") is
+          only known for some clips, and those clips ask different noul questions (about the
+          next step) than clips without a goal (about the clip's own task or a random action),
+          so a goal field in the state gave the noul answer away (99 % / 94 % text-only on
+          action_possible / task_completed). The goal is written into the next_step
+          instructions instead, and kept in meta.goal.
   next_step_<k>        choice, planning family ("immediate next step?"), 4 options
   task_completed_<k>   noul, success family ("has <task> been completed?")
   action_possible_<k>  noul, affordance:discriminative ("is <action> possible right now?")
@@ -28,6 +33,10 @@ decisions_test_heldout.jsonl): no held-out goal appears in train, and each side 
 distractors only from its own clips. Paraphrased goals (>= 80 % shared content words) are grouped
 and held out together. Clips without a known goal stay in train. Scenes can still
 repeat across goals (RoboVQA has no scene id), so this split is not scene-disjoint.
+Held-out clips all have a goal, and goal clips ask noul questions about the goal's next step, so
+their labels are skewed (action_possible 99 % yes, task_completed 12 % yes). The held-out noul
+questions are therefore subsampled to 50/50 yes/no per family (balance_noul); records left
+without questions are dropped.
 
 Usage:
     .venv/bin/python -I <repo>/scripts/convert_robovqa.py data/s3_robovqa out/v2/s3/robovqa \
@@ -62,7 +71,7 @@ GOAL_RE = re.compile(r"current goal is:\s*(.*?)(?:\.\s*last 20 steps:|\s*\.?\s*Q
 KEPT = {"planning", "success", "affordance:discriminative"}
 
 AGENT = "The image is the current view of an agent (a robot or a person, seen from its own camera)."
-NEXT_STEP_INSTRUCTIONS = f"{AGENT} It is working toward the goal. Which step should it take next?"
+NEXT_STEP_INSTRUCTIONS = AGENT + " It is working toward the goal '{goal}'. Which step should it take next?"
 
 
 def parse_texts(text):
@@ -219,7 +228,8 @@ def convert_clips(clips, split, test_set, out_path, img_dir, rng, stats):
                     opts = negs + [a]
                     rng.shuffle(opts)
                     keys = [f"step_{i + 1}" for i in range(len(opts))]
-                    questions[f"next_step_{k}"] = question("choice", NEXT_STEP_INSTRUCTIONS, dict(zip(keys, opts)))
+                    questions[f"next_step_{k}"] = question("choice", NEXT_STEP_INSTRUCTIONS.format(goal=goal),
+                                                           dict(zip(keys, opts)))
                     golds[f"next_step_{k}"] = gold(keys[opts.index(a)])
                     continue
                 ans = a.strip().lower()
@@ -243,8 +253,8 @@ def convert_clips(clips, split, test_set, out_path, img_dir, rng, stats):
                 img = Image.open(io.BytesIO(frame)).convert("RGB")
                 img.thumbnail((IMG_SIZE, IMG_SIZE))
                 img.save(path, quality=90)
-            state = {"goal": goal} if goal else {}
-            meta = {"episode": uid, "tasks": sorted({t for t, _, _ in qas})}
+            state = {}  # see the module docstring: the goal lives in the next_step instructions
+            meta = {"episode": uid, "goal": goal, "tasks": sorted({t for t, _, _ in qas})}
             if test_set:
                 meta["test_set"] = test_set
             rec = make_record("S3/robovqa", split, f"robovqa-{uid}", f"robovqa:img/{uid}.jpg", state,
@@ -253,6 +263,40 @@ def convert_clips(clips, split, test_set, out_path, img_dir, rng, stats):
             stats[f"{tag}:records"] += 1
             for q in questions.values():
                 stats[f"{tag}:{q['type']}"] += 1
+
+
+def balance_noul(path, rng, stats, tag):
+    """Subsample the noul questions of a decisions file to 50/50 yes/no per family, in place."""
+    recs = [json.loads(line) for line in open(path)]
+    by = collections.defaultdict(lambda: {"yes": [], "no": []})
+    for i, r in enumerate(recs):
+        for name, q in r["questions"].items():
+            if q["type"] == "noul":
+                by[name.rsplit("_", 1)[0]][r["gold"][name]["label"]].append((i, name))
+    drop = set()
+    for fam, lab in sorted(by.items()):
+        n = min(len(lab["yes"]), len(lab["no"]))
+        for label in ("yes", "no"):
+            extra = len(lab[label]) - n
+            drop.update(rng.sample(lab[label], extra))
+            stats[f"{tag}:balance_dropped:{fam}_{label}"] = extra
+    kept = []
+    for i, r in enumerate(recs):
+        for name in [n for n in r["questions"] if (i, n) in drop]:
+            del r["questions"][name], r["gold"][name]
+        if r["questions"]:
+            kept.append(r)
+    with open(path, "w") as f:
+        for r in kept:
+            f.write(dumps(r) + "\n")
+    for key in [k for k in stats if k.startswith(f"{tag}:noul") or k in (f"{tag}:records", f"{tag}:choice")]:
+        del stats[key]
+    stats[f"{tag}:records"] = len(kept)
+    for r in kept:
+        for name, q in r["questions"].items():
+            stats[f"{tag}:{q['type']}"] += 1
+            if q["type"] == "noul":
+                stats[f"{tag}:noul_{r['gold'][name]['label']}"] += 1
 
 
 def main():
@@ -288,6 +332,7 @@ def main():
                   img_dir, rng, stats)
     if held:
         convert_clips(held, "test", "heldout_goals", out("decisions_test_heldout.jsonl"), img_dir, rng, stats)
+        balance_noul(out("decisions_test_heldout.jsonl"), random.Random(0), stats, "heldout_goals")
     with open(os.path.join(args.out_dir, "stats.json"), "w") as f:
         json.dump(dict(sorted(stats.items())), f, indent=1)
     print(json.dumps(dict(sorted(stats.items())), indent=1))

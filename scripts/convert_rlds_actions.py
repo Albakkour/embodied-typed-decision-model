@@ -20,7 +20,11 @@ Supported sources:
   bridge  - BridgeData V2 (OXE, gs://gresearch/robotics/bridge/0.1.0), S2
   droid   - DROID (OXE, gs://gresearch/robotics/droid/1.0.0; sample: droid_100), S2
   rt1     - RT-1 / fractal (OXE, gs://gresearch/robotics/fractal20220817_data/0.1.0), S2
-  libero  - LIBERO RLDS (openvla/modified_libero_rlds), demo-only S1 baseline
+  libero  - LIBERO RLDS (openvla/modified_libero_rlds), demo-only S1 baseline. Its images are
+            the simulator renders rotated by 180 degrees, but the raw renders are only upside
+            down (OpenGL origin), so the RLDS images are left-right mirrored: the robot's left
+            (+y) shows on the image left although the camera faces the robot. They are mirrored
+            back (`mirror`), checked against the raw HDF5 renders of data/s1/libero_hdf5.
 
 Usage (TensorFlow environment, from the data workspace):
     .venv/bin/python -I <repo>/scripts/convert_rlds_actions.py bridge data/s2/bridge out/v2/s2/bridge \
@@ -43,7 +47,7 @@ import numpy as np
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
 import tensorflow as tf  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageOps  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.conversion.action_vocab import wrong_candidates  # noqa: E402
@@ -58,7 +62,7 @@ SOURCES = {
     "bridge": dict(stream="S2", horizon=3),
     "droid": dict(stream="S2", horizon=9),
     "rt1": dict(stream="S2", horizon=2),
-    "libero": dict(stream="S1", horizon=12),
+    "libero": dict(stream="S1", horizon=12, mirror=True),
 }
 
 
@@ -125,10 +129,12 @@ def load_audit_exclusions(path):
     return {r["episode"] for r in rows if r.get("verdict") in bad}
 
 
-def save_image(data, path):
+def save_image(data, path, mirror=False):
     if os.path.exists(path):
         return
     img = Image.open(io.BytesIO(data)).convert("RGB")
+    if mirror:
+        img = ImageOps.mirror(img)
     img.thumbnail((IMG_SIZE, IMG_SIZE))
     img.save(path, quality=90)
 
@@ -213,7 +219,7 @@ def main():
                     state_vector=[round(float(x), 4) for x in ep["state"][t]],
                     fields=fields, questions=questions, golds=golds,
                     meta={"episode": ep_id, "step": t, "episode_length": T, "window_steps": H})
-                save_image(ep["images"][t], os.path.join(img_dir, img_name))
+                save_image(ep["images"][t], os.path.join(img_dir, img_name), cfg.get("mirror", False))
                 out[split].write(dumps(rec) + "\n")
                 stats[f"records_{split}"] += 1
                 stats[f"questions_{split}"] += len(questions)

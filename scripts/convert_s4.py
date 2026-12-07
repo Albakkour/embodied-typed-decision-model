@@ -12,6 +12,8 @@ Splits: each source's train -> train. Test: PIQA, BoolQ and CommonsenseQA use
 their official validation (no public test labels); ARC and STS-B their
 labelled test. BoolQ train is subsampled to 50/50 yes/no; the test is left as is.
 Option order is kept; the training loader shuffles choice options.
+Train questions that also appear in test (same normalized state text, instructions and options;
+e.g. the same ARC exam question under two ids, repeated STS-B pairs) are dropped from train.
 
 Usage:
     .venv/bin/python -I <repo>/scripts/convert_s4.py data/s4 out/v2/s4
@@ -21,6 +23,7 @@ import gzip
 import json
 import os
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -106,6 +109,15 @@ def stsb(src, split_in, split_out):
     return rows
 
 
+def question_key(rec):
+    """Normalized question: state text + instructions + sorted option texts."""
+    q = next(iter(rec["questions"].values()))
+    crit = q["criteria"] if isinstance(q["criteria"], dict) else {}
+    text = (" ".join(rec["state"].values()) + " || " + q["instructions"] + " || "
+            + " | ".join(sorted(crit.values())))
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", text.lower()).split())
+
+
 def main(src, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     rng = random.Random(0)
@@ -117,7 +129,10 @@ def main(src, out_dir):
         + arc(src, "test", "test") + mcq(f"{src}/csqa/validation.parquet", "S4/csqa", "csqa", "test")
         + stsb(src, "test", "test"),
     }
-    stats = {}
+    test_keys = {question_key(r) for r in sets["test"]}
+    n_train = len(sets["train"])
+    sets["train"] = [r for r in sets["train"] if question_key(r) not in test_keys]
+    stats = {"train_dropped_in_test": n_train - len(sets["train"])}
     for name, rows in sets.items():
         rng.shuffle(rows)
         with open(f"{out_dir}/decisions_{name}.jsonl", "w") as f:
