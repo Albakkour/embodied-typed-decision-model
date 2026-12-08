@@ -11,7 +11,9 @@
 Splits: each source's train -> train. Test: PIQA, BoolQ and CommonsenseQA use
 their official validation (no public test labels); ARC and STS-B their
 labelled test. BoolQ train is subsampled to 50/50 yes/no; the test is left as is.
-Option order is kept; the training loader shuffles choice options.
+Option order is kept; the training loader shuffles choice options. All text goes through
+clean() (HTML entities, mojibake, whitespace), so options that differ only in spacing are
+detected as identical and skipped.
 A question is identified by its normalized state text, instructions and options (e.g. the same
 ARC exam question under two ids, repeated STS-B pairs). Within each split only the first copy of a
 repeated question is kept, and all copies are dropped when their labels disagree. Train questions
@@ -22,6 +24,7 @@ Usage:
 """
 import collections
 import gzip
+import html
 import json
 import os
 import random
@@ -42,6 +45,17 @@ STSB_LEVELS = ["Completely different in meaning",
                "Completely equivalent, same meaning"]
 
 
+def clean(text):
+    """Strip, unescape HTML entities ('&amp;'), repair UTF-8 read as cp1252 ('â€™') and collapse whitespace."""
+    text = html.unescape(text)
+    if "â€" in text or "Ã" in text:
+        try:
+            text = text.encode("cp1252").decode("utf-8")
+        except UnicodeError:
+            pass
+    return " ".join(text.split())
+
+
 def rec(source, split, rid, state, name, q, g, **meta):
     return make_record(source, split, rid, None, state, {name: q}, {name: g}, meta=meta)
 
@@ -51,10 +65,10 @@ def piqa(src, split_in, split_out):
     labels = [int(line) for line in open(f"{src}/piqa/{split_in}-labels.lst")]
     rows = []
     for i, (g, y) in enumerate(zip(goals, labels)):
-        opts = [g["sol1"].strip(), g["sol2"].strip()]
+        opts = [clean(g["sol1"]), clean(g["sol2"])]
         if not all(opts) or opts[0] == opts[1]:
             continue
-        rows.append(rec("S4/piqa", split_out, f"piqa-{split_in}-{i}", {"goal": g["goal"].strip()},
+        rows.append(rec("S4/piqa", split_out, f"piqa-{split_in}-{i}", {"goal": clean(g["goal"])},
                         "better_solution",
                         question("choice", "Which solution achieves the goal in a physically sensible way?",
                                  {"solution_1": opts[0], "solution_2": opts[1]}),
@@ -65,9 +79,9 @@ def piqa(src, split_in, split_out):
 def boolq(src, split_in, split_out, balance, rng):
     rows = []
     for i, r in enumerate(pq.read_table(f"{src}/boolq/{split_in}.parquet").to_pylist()):
-        q = r["question"].strip()
+        q = clean(r["question"])
         q = q[0].upper() + q[1:] + ("" if q.endswith("?") else "?")
-        rows.append(rec("S4/boolq", split_out, f"boolq-{split_in}-{i}", {"passage": r["passage"].strip()},
+        rows.append(rec("S4/boolq", split_out, f"boolq-{split_in}-{i}", {"passage": clean(r["passage"])},
                         "answer", question("noul", f"According to the passage: {q}"),
                         gold("yes" if r["answer"] else "no")))
     if balance:
@@ -80,11 +94,11 @@ def boolq(src, split_in, split_out, balance, rng):
 def mcq(path, source, id_prefix, split_out):
     rows = []
     for r in pq.read_table(path).to_pylist():
-        labels, opts = r["choices"]["label"], [t.strip() for t in r["choices"]["text"]]
+        labels, opts = r["choices"]["label"], [clean(t) for t in r["choices"]["text"]]
         if r["answerKey"] not in labels or not all(opts) or len(set(opts)) != len(opts):
             continue
         keys = [f"answer_{lab}" for lab in labels]
-        rows.append(rec(source, split_out, f"{id_prefix}-{r['id']}", {"question": r["question"].strip()},
+        rows.append(rec(source, split_out, f"{id_prefix}-{r['id']}", {"question": clean(r["question"])},
                         "correct_answer", question("choice", "Which answer to the question is correct?",
                                                    dict(zip(keys, opts))),
                         gold(f"answer_{r['answerKey']}")))
@@ -100,7 +114,7 @@ def stsb(src, split_in, split_out):
     rows = []
     for i, line in enumerate(gzip.open(f"{src}/stsb/{split_in}.jsonl.gz", "rt")):
         r = json.loads(line)
-        s1, s2 = r["sentence1"].strip(), r["sentence2"].strip()
+        s1, s2 = clean(r["sentence1"]), clean(r["sentence2"])
         if not s1 or not s2:
             continue
         dist = level_dist(r["score"], len(STSB_LEVELS))

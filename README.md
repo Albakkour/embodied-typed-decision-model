@@ -20,6 +20,11 @@ R=embodied-typed-decision-model/scripts
 .venv/bin/python -I $R/convert_eb_alfred.py data/eb_alfred_traj/eb-alfred_dataset_multi_step.json out/v2/s3/eb_alfred
 .venv/bin/python -I $R/convert_s4.py data/s4 out/v2/s4
 python scripts/convert_s1_samples.py <dataset.jsonl> <out_dir>      # S1 simulated candidates
+# then remove identical frames shared across splits (same trajectory under two ids, clips ending on one frame)
+.venv/bin/python -I $R/dedupe_frames.py out/v2/s2/bridge out/s2/bridge
+.venv/bin/python -I $R/dedupe_frames.py out/v2/s2/rt1 out/s2/rt1
+.venv/bin/python -I $R/dedupe_frames.py out/v2/s3/robovqa out/s3/robovqa
+.venv/bin/python -I $R/dedupe_frames.py out/v2/s3/ebman data/eb_man_traj
 ```
 S1 and S2 build their records only through `src/conversion/shared_contract.py`, so state fields,
 question wording and option ids are identical.

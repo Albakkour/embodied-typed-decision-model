@@ -6,7 +6,8 @@ Checks (one report section each; status ok | warn | fail, counts, up to 20 examp
                 every image path exists, a sample of images opens, counts = stats.json
   split_leaks   episode / (eval_set, episode) in train and test; RoboVQA held-out goals
                 (and paraphrases, word Jaccard >= 0.8) in train; S4 repeated questions;
-                group keys and image paths shared between the loader's train / val / test
+                group keys and image paths shared between the loader's train / val / test;
+                byte-identical image files in two files or two loader splits
   answer_leaks  correct option text in the visible state (after hide_state_fields) when no
                 distractor is there; option ids or correct option text in the instructions
   labels        S1/S2: labelled primitive vs the displacement / gripper change to the next
@@ -30,6 +31,8 @@ import ast
 import collections
 import fnmatch
 import gzip
+import hashlib
+import html
 import json
 import os
 import random
@@ -341,6 +344,35 @@ def check_loader_split_leaks(data, cfg, c):
         c.flag("warn", "s4_question_in_two_loader_splits_examples", {"question": k[:200], "splits": sorted(s4_text[k])})
 
 
+def check_identical_images(data, root, cfg, c):
+    """Byte-identical image files under two file splits or two loader splits (scripts/dedupe_frames.py)."""
+    roots = {k: root / v for k, v in cfg["data"]["image_roots"].items()}
+    vf, tf_ = cfg["data"].get("val_fraction", 0.05), cfg["data"].get("test_fraction", 0.1)
+    cache = {}
+    files, loader = collections.defaultdict(set), collections.defaultdict(set)
+    for name, tags in data.items():
+        prefix = SOURCES[name][1]
+        if prefix is None or name in OPTIONAL_IMAGES:
+            continue
+        for tag, recs in tags.items():
+            for r in recs:
+                path = roots[prefix] / r["image"].split(":", 1)[1]
+                if path not in cache:
+                    cache[path] = hashlib.md5(path.read_bytes()).hexdigest() if path.exists() else None
+                h = cache[path]
+                if h is None:
+                    continue
+                files[h].add((name, tag))
+                loader[h].add(assign_split(flatten(r)[0], vf, tf_))
+    c.counts["identical_image_hashes_checked"] = len(files)
+    for h, where in files.items():
+        if len({tag for _, tag in where}) > 1:
+            c.flag("fail", "identical_image_in_two_files", {"md5": h, "files": sorted(map("/".join, where))})
+    for h, splits in loader.items():
+        if len(splits) > 1:
+            c.flag("fail", "loader_identical_image_in_two_splits", {"md5": h, "splits": sorted(splits)})
+
+
 # --------------------------------------------------------------------------- 3. answer leaks
 
 def check_answer_leaks(data, cfg):
@@ -544,6 +576,17 @@ def read_parquet_rows(paths, python):
         return json.loads(out)
 
 
+def s4_clean(text):
+    """scripts/convert_s4.py:clean (that module imports pyarrow): entities, mojibake, whitespace."""
+    text = html.unescape(text)
+    if "â€" in text or "Ã" in text:
+        try:
+            text = text.encode("cp1252").decode("utf-8")
+        except UnicodeError:
+            pass
+    return " ".join(text.split())
+
+
 def check_s4_labels(data, root, c, summary, parquet_python):
     src = root / "data/s4"
     official = {}  # record id -> (label, options or None, dist or None)
@@ -551,7 +594,7 @@ def check_s4_labels(data, root, c, summary, parquet_python):
         goals = [json.loads(x) for x in open(src / f"piqa/{split_in}.jsonl")]
         labels = [int(x) for x in open(src / f"piqa/{split_in}-labels.lst")]
         for i, (g, y) in enumerate(zip(goals, labels)):
-            official[f"piqa-{split_in}-{i}"] = (f"solution_{y + 1}", [g["sol1"].strip(), g["sol2"].strip()], None)
+            official[f"piqa-{split_in}-{i}"] = (f"solution_{y + 1}", [s4_clean(g["sol1"]), s4_clean(g["sol2"])], None)
     for split_in in ("train", "test"):
         for i, line in enumerate(gzip.open(src / f"stsb/{split_in}.jsonl.gz", "rt")):
             official[f"stsb-{split_in}-{i}"] = (None, None, json.loads(line)["score"])
@@ -569,7 +612,7 @@ def check_s4_labels(data, root, c, summary, parquet_python):
             prefix = tag.split("-")[0]
             for r in rows:
                 official[f"{prefix}-{r['id']}"] = (
-                    f"answer_{r['answerKey']}", [t.strip() for t in r["choices"]["text"]], None)
+                    f"answer_{r['answerKey']}", [s4_clean(t) for t in r["choices"]["text"]], None)
     ok = checked = 0
     for recs in data["s4"].values():
         for r in recs:
@@ -760,7 +803,7 @@ def main():
     ap.add_argument("--skip-shortcuts", action="store_true")
     ap.add_argument("--parquet-python", default=None,
                     help="interpreter with pyarrow for the S4 parquet files (default <root>/.venv/bin/python)")
-    ap.add_argument("--expect", nargs="*", default=["test=36421", "val=13262",
+    ap.add_argument("--expect", nargs="*", default=["test=36421", "val=13279",
                                                     "S3/robovqa/test/choice=2765", "S3/robovqa/test/noul=1251"],
                     help="expected loader counts: <split>=n or <source>/<split>/<qtype>=n")
     args = ap.parse_args()
@@ -792,6 +835,7 @@ def main():
         print(f"{name:13s} {results[name].status:5s} {time.time() - t:6.1f} s", flush=True)
     t = time.time()
     check_loader_split_leaks(data, cfg, results["split_leaks"])
+    check_identical_images(data, root, cfg, results["split_leaks"])
     print(f"{'loader_splits':13s} {results['split_leaks'].status:5s} {time.time() - t:6.1f} s", flush=True)
     if not args.skip_loader:
         del data  # load_splits reads everything again

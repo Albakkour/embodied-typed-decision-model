@@ -27,7 +27,7 @@ SCHEMA_VERSION = "2.0"
 QTYPES = ("choice", "noul", "score")
 NOUL_LABELS = ("yes", "no")
 MAX_OPTIONS = 10  # the decision token uses letters A..J (choice) and digits 0..9 (score)
-GROUP_META_KEYS = ("episode", "eval_set", "step")  # copied to the flat example (splits, reports)
+GROUP_META_KEYS = ("episode", "eval_set", "step", "group")  # copied to the flat example (splits, reports)
 
 
 def question(qtype, instructions, criteria=None):
@@ -115,7 +115,7 @@ def flatten(rec):
     source, split, image, state_fields, state_vector, qtype, question
     (= instructions), option_keys and options (choice: ids and descriptions;
     score: level indices and descriptions), answer (the gold label), dist,
-    plus episode / eval_set / step from meta when present.
+    plus episode / eval_set / step / group from meta when present.
     """
     out = []
     meta = rec.get("meta") or {}

@@ -29,8 +29,10 @@ IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 
 
 def group_key(record):
+    """Unit that stays in one split. `group` (scripts/dedupe_frames.py) joins episodes that share
+    identical frames and replaces eval_set and episode when present."""
     parts = [record.get("source", "")]
-    for key in ("eval_set", "episode"):
+    for key in (("group",) if record.get("group") is not None else ("eval_set", "episode")):
         if record.get(key) is not None:
             parts.append(str(record[key]))
     if len(parts) == 1:

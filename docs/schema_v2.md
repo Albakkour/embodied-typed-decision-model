@@ -73,12 +73,12 @@ Config keys (v2 only):
 |---|---|---|---|---|
 | S1 LIBERO (demo baseline) | `convert_rlds_actions.py libero` | task, gripper, previous_actions | next_action, should_* (1 yes + 1 no), progress | 2,727 / 310 |
 | S1 simulated candidates | `convert_s1_samples.py` | same (history "none" at step 0, else "not recorded") | next_action over target + every candidate verified wrong; should_*; score_<candidate> with `--score-scale-mm` | (teammate's data) |
-| S2 Bridge | `convert_rlds_actions.py bridge` | task, gripper, previous_actions | next_action (all 7 legal primitives), should_*, progress | 16,194 / 2,192 |
-| S2 RT-1 | `convert_rlds_actions.py rt1` | same | same | 41,430 / 4,480 |
-| S3 RoboVQA | `convert_robovqa.py --holdout-goals 15` | none (the goal is in the next_step instructions) | next_step_k (4 options), task_completed_k, action_possible_k | 35,231 / 846 official + 2,551 held-out goals |
-| S3 EB-Man | `convert_ebman.py` | instruction, objects (+ coordinates), coordinates note, gripper, previous_actions | next_target (all objects), should_* | 831 / 76 |
+| S2 Bridge | `convert_rlds_actions.py bridge` | task, gripper, previous_actions | next_action (all 7 legal primitives), should_*, progress | 16,146 / 2,192 |
+| S2 RT-1 | `convert_rlds_actions.py rt1` | same | same | 41,414 / 4,480 |
+| S3 RoboVQA | `convert_robovqa.py --holdout-goals 15` | none (the goal is in the next_step instructions) | next_step_k (4 options), task_completed_k, action_possible_k | 35,182 / 846 official + 2,551 held-out goals |
+| S3 EB-Man | `convert_ebman.py` | instruction, objects (+ coordinates), coordinates note, gripper, previous_actions | next_target (all objects), should_* | 823 / 76 |
 | S3 EB-ALFRED | `convert_eb_alfred.py` | instruction, skills (rules), executed_skills_with_feedback (last 15) | next_skill (10 options), skill_possible (balanced), task_completed (per episode) | 21,405 / 3,447 |
-| S4 | `convert_s4.py` | goal / passage / question / sentence_1 + sentence_2 | better_solution, answer, correct_answer, similarity (6 levels, soft `dist`) | 41,941 / 11,232 |
+| S4 | `convert_s4.py` | goal / passage / question / sentence_1 + sentence_2 | better_solution, answer, correct_answer, similarity (6 levels, soft `dist`) | 41,888 / 11,231 |
 
 Changes against v1 besides the format:
 - **S1/S2:** every legal primitive is offered (the `DistractorSampler` pair trick is no longer
@@ -105,8 +105,19 @@ Changes against v1 besides the format:
   `out/v2/s1/libero_demo/img`; the v1 images in `out/s1/libero_demo/img` are still mirrored.
 - **EB-Man coordinates note:** only the first image of each plan shows the object numbers, so the
   note no longer says "the objects are numbered in the image".
-- **S4 duplicates:** the 16 train questions that also appear in test (same normalized text and
-  options, e.g. one ARC question under two ids) are dropped from train.
+- **S4 duplicates:** a question is its normalized text and options. Within each split only the
+  first copy is kept (52 repeats in train, mostly STS-B pairs; 1 in test), all copies go when their
+  labels disagree (3 PIQA records of one question), and the 13 train questions that also appear in
+  test are dropped from train. Text is cleaned first (HTML entities, mojibake, whitespace), which
+  also removes one PIQA pair whose solutions differ only in spacing.
+- **Identical frames** (`scripts/dedupe_frames.py`, run after the converters): BridgeData V2 stores
+  91 trajectories twice under different instructions, one RT-1 episode is recorded in train and
+  test, RoboVQA cuts several clips that end on the same frame (49 train clips shared their frame
+  with held-out-goal clips), and 8 EB-Man train records start from a test episode's scene. Train
+  records whose image file is identical to a test image are dropped (16 RT-1, 49 RoboVQA, 8
+  EB-Man), and episodes of one file that share a frame get one `meta.group`, so the loader keeps
+  them in one of train / val / test. `validate_decisions.py` fails on identical images in two files
+  or two loader splits.
 - **DROID** is not converted to v2 for training (exterior camera; see the data workspace README).
 - **RoboVQA held-out test:** the official val gives only 200 choice / 753 noul questions, so
   `convert_robovqa.py --holdout-goals 15` moves the train clips of ~15 % of the goal groups

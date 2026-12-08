@@ -66,6 +66,11 @@ def test_split_keeps_episodes_together():
     assert {"train", "val"} <= set.union(*by_ep.values())
     assert assign_split(dict(recs[0], split="test"), 0.1, 0.1) == "test"
     assert group_key({"source": "S4/piqa", "id": "x"}) == "S4/piqa/x"
+    # episodes joined by scripts/dedupe_frames.py share one split whatever their own ids
+    a = {"source": "S3/eb-man", "split": "train", "eval_set": "base", "episode": 3, "group": "base/1"}
+    b = {"source": "S3/eb-man", "split": "train", "eval_set": "visual", "episode": 9, "group": "base/1"}
+    assert group_key(a) == group_key(b) == "S3/eb-man/base/1"
+    assert group_key(dict(a, group=None)) == "S3/eb-man/base/3"
 
 
 def test_stream_weights_give_configured_shares():
