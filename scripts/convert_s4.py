@@ -12,8 +12,10 @@ Splits: each source's train -> train. Test: PIQA, BoolQ and CommonsenseQA use
 their official validation (no public test labels); ARC and STS-B their
 labelled test. BoolQ train is subsampled to 50/50 yes/no; the test is left as is.
 Option order is kept; the training loader shuffles choice options.
-Train questions that also appear in test (same normalized state text, instructions and options;
-e.g. the same ARC exam question under two ids, repeated STS-B pairs) are dropped from train.
+A question is identified by its normalized state text, instructions and options (e.g. the same
+ARC exam question under two ids, repeated STS-B pairs). Within each split only the first copy of a
+repeated question is kept, and all copies are dropped when their labels disagree. Train questions
+that also appear in test are dropped from train.
 
 Usage:
     .venv/bin/python -I <repo>/scripts/convert_s4.py data/s4 out/v2/s4
@@ -118,6 +120,25 @@ def question_key(rec):
     return " ".join(re.sub(r"[^a-z0-9 ]", " ", text.lower()).split())
 
 
+def dedupe(rows):
+    """Keep the first record of each repeated question; drop every copy when their labels disagree.
+
+    Returns (kept rows, records dropped as repeats, records dropped for conflicting labels).
+    """
+    groups = collections.defaultdict(list)
+    for r in rows:
+        groups[question_key(r)].append(r)
+    keep, n_conflict = set(), 0
+    for recs in groups.values():
+        labels = {g["label"] for r in recs for g in r["gold"].values()}
+        if len(labels) > 1:
+            n_conflict += len(recs)
+        else:
+            keep.add(id(recs[0]))
+    kept = [r for r in rows if id(r) in keep]
+    return kept, len(rows) - len(kept) - n_conflict, n_conflict
+
+
 def main(src, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     rng = random.Random(0)
@@ -129,10 +150,14 @@ def main(src, out_dir):
         + arc(src, "test", "test") + mcq(f"{src}/csqa/validation.parquet", "S4/csqa", "csqa", "test")
         + stsb(src, "test", "test"),
     }
+    stats = {}
+    for name in ("test", "train"):
+        sets[name], stats[f"{name}_dropped_duplicates"], stats[f"{name}_dropped_conflicting"] = \
+            dedupe(sets[name])
     test_keys = {question_key(r) for r in sets["test"]}
     n_train = len(sets["train"])
     sets["train"] = [r for r in sets["train"] if question_key(r) not in test_keys]
-    stats = {"train_dropped_in_test": n_train - len(sets["train"])}
+    stats["train_dropped_in_test"] = n_train - len(sets["train"])
     for name, rows in sets.items():
         rng.shuffle(rows)
         with open(f"{out_dir}/decisions_{name}.jsonl", "w") as f:

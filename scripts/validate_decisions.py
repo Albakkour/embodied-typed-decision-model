@@ -760,7 +760,7 @@ def main():
     ap.add_argument("--skip-shortcuts", action="store_true")
     ap.add_argument("--parquet-python", default=None,
                     help="interpreter with pyarrow for the S4 parquet files (default <root>/.venv/bin/python)")
-    ap.add_argument("--expect", nargs="*", default=["test=36422", "val=13263",
+    ap.add_argument("--expect", nargs="*", default=["test=36421", "val=13262",
                                                     "S3/robovqa/test/choice=2765", "S3/robovqa/test/noul=1251"],
                     help="expected loader counts: <split>=n or <source>/<split>/<qtype>=n")
     args = ap.parse_args()
