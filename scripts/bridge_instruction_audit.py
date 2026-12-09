@@ -3,17 +3,22 @@
 build: samples Bridge episodes not judged by an earlier audit (one per meta.group), adds decoys whose
     instruction is replaced by the most similar instruction of another episode (word Jaccard), and
     renders contact sheets: instruction | first frame | last frame. key.json holds the truth.
+    `--split test --every-episode --decoys 0` builds a full manual review of the test split instead
+    (all test episodes not judged before, also writes verdicts_template.csv to fill in).
 score: reads verdicts.json ({"verdicts": {item: {"verdict": matches | wrong_label | no_change |
-    unclear, "note": ...}}}), reports the wrong / no-change rate among real episodes (Wilson 95 %)
+    unclear, "note": ...}}}) or verdicts.csv (item,episode,instruction,verdict,note), reports the wrong / no-change rate among real episodes (Wilson 95 %)
     and the share of decoys caught, and writes exclusions.json in the format of
     out/audit/bridge_label_audit.json for convert_rlds_actions.py --exclude-audit.
 
 Usage (from the data workspace):
     .venv/bin/python -I <repo>/scripts/bridge_instruction_audit.py build --out out/audit/bridge_instruction_audit
     .venv/bin/python -I <repo>/scripts/bridge_instruction_audit.py score --out out/audit/bridge_instruction_audit
+    .venv/bin/python -I <repo>/scripts/bridge_instruction_audit.py build --out out/audit/bridge_test_review \
+        --split test --every-episode --decoys 0
 """
 import argparse
 import collections
+import csv
 import json
 import math
 import random
@@ -25,7 +30,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 FILES = ["out/v2/s2/bridge/decisions_train.jsonl", "out/v2/s2/bridge/decisions_test.jsonl"]
 IMAGE_ROOT = Path("out/s2/bridge")
-EARLIER_AUDITS = ["out/audit/bridge_label_audit.json"]
+EARLIER_AUDITS = ["out/audit/bridge_label_audit.json", "out/audit/bridge_instruction_audit/key.json"]
 ROWS_PER_SHEET = 5
 CELL = 384
 TEXT_W = 360
@@ -41,6 +46,7 @@ def episodes():
             r = json.loads(line)
             m = r["meta"]
             e = eps.setdefault(m["episode"], {"episode": m["episode"], "task": r["state"]["task"],
+                                              "split": r["split"],
                                               "group": m.get("group") or m["episode"], "frames": {}})
             e["frames"][m["step"]] = r["image"].split(":", 1)[1]
     return eps
@@ -94,13 +100,18 @@ def build(args):
     for path in EARLIER_AUDITS:
         if Path(path).exists():
             a = json.load(open(path))
-            judged |= {e["episode"] for e in a.get("episodes", []) + a.get("outside_sample", [])}
+            rows = a.get("episodes", []) + a.get("outside_sample", []) + a.get("items", [])
+            judged |= {e["episode"] for e in rows if out.resolve() != Path(path).parent.resolve()}
     eps = episodes()
     by_group = collections.defaultdict(list)
     for e in eps.values():
-        if e["episode"] not in judged and len(e["frames"]) >= 2:
+        if e["episode"] not in judged and len(e["frames"]) >= 2 and args.split in ("all", e["split"]):
             by_group[e["group"]].append(e)
-    pool = [rng.choice(sorted(v, key=lambda e: e["episode"])) for _, v in sorted(by_group.items())]
+    if args.every_episode:
+        pool = [e for _, v in sorted(by_group.items()) for e in sorted(v, key=lambda e: e["episode"])]
+        args.n = min(args.n, len(pool)) if args.n else len(pool)
+    else:
+        pool = [rng.choice(sorted(v, key=lambda e: e["episode"])) for _, v in sorted(by_group.items())]
     rng.shuffle(pool)
     real, decoy_src = pool[:args.n], pool[args.n:args.n + args.decoys]
     words = {e["episode"]: content_words(e["task"]) for e in eps.values()}
@@ -124,6 +135,11 @@ def build(args):
         render_sheet(items[s:s + ROWS_PER_SHEET], out / f"sheet_{s // ROWS_PER_SHEET:02d}.jpg")
     with open(out / "key.json", "w") as f:
         json.dump({"seed": args.seed, "n": args.n, "decoys": args.decoys, "items": items}, f, indent=1)
+    with open(out / "verdicts_template.csv", "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["item", "episode", "instruction", "verdict", "note"])
+        for it in items:
+            w.writerow([it["item"], it["episode"], it["shown_instruction"], "", ""])
     print(f"{len(items)} items, {math.ceil(len(items) / ROWS_PER_SHEET)} sheets in {out}")
 
 
@@ -140,7 +156,14 @@ def wilson(k, n, z=1.96):
 def score(args):
     out = Path(args.out)
     key = {it["item"]: it for it in json.load(open(out / "key.json"))["items"]}
-    verdicts = {int(k): v for k, v in json.load(open(out / "verdicts.json"))["verdicts"].items()}
+    if (out / "verdicts.csv").exists():
+        verdicts = {int(r["item"]): {"verdict": r["verdict"].strip() or "matches", "note": r["note"]}
+                    for r in csv.DictReader(open(out / "verdicts.csv"))}
+    else:
+        verdicts = {int(k): v for k, v in json.load(open(out / "verdicts.json"))["verdicts"].items()}
+    unknown = {v["verdict"] for v in verdicts.values()} - {"matches", "wrong_label", "no_change", "unclear"}
+    if unknown:
+        raise SystemExit(f"unknown verdicts {sorted(unknown)}")
     missing = sorted(set(key) - set(verdicts))
     if missing:
         raise SystemExit(f"no verdict for items {missing}")
@@ -180,6 +203,9 @@ def main():
     ap.add_argument("--n", type=int, default=300)
     ap.add_argument("--decoys", type=int, default=36)
     ap.add_argument("--seed", type=int, default=11)
+    ap.add_argument("--split", choices=["all", "train", "test"], default="all")
+    ap.add_argument("--every-episode", action="store_true",
+                    help="all episodes not judged before (every member of a frame group), --n 0 = no cap")
     args = ap.parse_args()
     build(args) if args.cmd == "build" else score(args)
 
