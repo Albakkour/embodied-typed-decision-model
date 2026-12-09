@@ -73,7 +73,7 @@ Config keys (v2 only):
 |---|---|---|---|---|
 | S1 LIBERO (demo baseline) | `convert_rlds_actions.py libero` | task, gripper, previous_actions | next_action, should_* (1 yes + 1 no), progress | 2,727 / 310 |
 | S1 simulated candidates | `convert_s1_samples.py` | same (history "none" at step 0, else "not recorded") | next_action over target + every candidate verified wrong; should_*; score_<candidate> with `--score-scale-mm` | (teammate's data) |
-| S2 Bridge | `convert_rlds_actions.py bridge` | task, gripper, previous_actions | next_action (all 7 legal primitives), should_*, progress | 16,146 / 2,192 |
+| S2 Bridge | `convert_rlds_actions.py bridge` | task, gripper, previous_actions | next_action (all 7 legal primitives), should_*, progress | 16,024 / 2,166 |
 | S2 RT-1 | `convert_rlds_actions.py rt1` | same | same | 41,414 / 4,480 |
 | S3 RoboVQA | `convert_robovqa.py --holdout-goals 15` | none (the goal is in the next_step instructions) | next_step_k (4 options), task_completed_k, action_possible_k | 35,182 / 846 official + 2,551 held-out goals |
 | S3 EB-Man | `convert_ebman.py` | instruction, objects (+ coordinates), coordinates note, gripper, previous_actions | next_target (all objects), should_* | 823 / 76 |
@@ -133,6 +133,21 @@ Changes against v1 besides the format:
   "wrong_label" and "no_change" episodes of `out/audit/bridge_label_audit.json` (6 with the one found
   by hand). Neither the first/last pixel difference nor the gripper closure separates the no-change
   episodes, so there is no automatic filter yet.
+- **Bridge instruction audit, second round** (`scripts/bridge_instruction_audit.py`, 2026-12-09):
+  300 more random episodes (one per frame group, none from the first audit) plus 36 hidden decoys
+  whose instruction was swapped for the most similar instruction of another episode. 232 match,
+  58 cannot be judged (the window ends before the object is placed, or the arm hides it), 10 are
+  wrong: 4.1 % of the judged episodes (95 % CI 2.3-7.4 %). The 10 are reversed (1), annotator
+  notes instead of a task (3), another object moved (1) and the opposite side or direction (5);
+  `out/audit/bridge_instruction_audit/exclusions.json` drops them. 17 of 36 decoys were caught;
+  13 of the 19 missed ones are paraphrases of the shown instruction ("Open fridge" / "Open low
+  fridge"), and only 1 decoy that changes the task was accepted as matching, 5 were rated
+  "cannot judge". A small VLM judge (Qwen3.5-0.8B, first + last frame, true instruction against 4
+  others) picked the true one in 35 % of 100 episodes (chance 20 %) and is not usable as a filter.
+- **Annotator notes as instructions:** the converter drops every episode whose instruction matches
+  `NON_TASK_INSTRUCTION` ("Video frames not showing.", "No images are given here.", "NOT MOVING
+  ANYTHING." although the robot moves): 12 Bridge episodes, 9 of them not already in an audit. Instructions read as Mac Roman
+  ("counter‚Äôs") are repaired.
 
 ## Rule for dropping data, and results
 

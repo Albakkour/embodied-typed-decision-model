@@ -30,8 +30,11 @@ Usage (TensorFlow environment, from the data workspace):
     .venv/bin/python -I <repo>/scripts/convert_rlds_actions.py bridge data/s2/bridge out/v2/s2/bridge \
         [--img-dir out/s2/bridge/img] [--max-episodes N]
 `--img-dir` reuses images written by an earlier run (only missing ones are saved).
-`--exclude-audit <audit.json>` drops the episodes a manual audit marked as "wrong_label" or
-"no_change" (e.g. out/audit/bridge_label_audit.json in the data workspace).
+`--exclude-audit <audit.json> [...]` drops the episodes manual audits marked as "wrong_label" or
+"no_change" (e.g. out/audit/bridge_label_audit.json and
+out/audit/bridge_instruction_audit/exclusions.json in the data workspace).
+Episodes whose instruction is an annotator note instead of a task ("Video frames not showing.",
+"NOT MOVING ANYTHING." while the robot does move) are always dropped (NON_TASK_INSTRUCTION).
 """
 import argparse
 import collections
@@ -40,6 +43,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -105,7 +109,7 @@ def parse_episode(raw, source):
         closed = (action[:, -1] > 0).astype(int)  # +1 close, -1 open
         instr = f["steps/language_instruction"].bytes_list.value[0]
     return dict(images=images, xyz=state[:, :3], state=state, closed=closed,
-                instruction=instr.decode("utf-8").strip(), failed=failed)
+                instruction=clean_instruction(instr), failed=failed)
 
 
 def window_labels(ep, horizon):
@@ -119,6 +123,22 @@ def window_labels(ep, horizon):
             prim = "close" if ep["closed"][t + horizon - 1] else "open"
         out.append((t, prim, proj, prev_closed))
     return out
+
+
+# Annotator notes found in place of a task (Bridge, 2026-12-09 audit: the robot still moves).
+NON_TASK_INSTRUCTION = re.compile(
+    r"not showing|aren't working|no images|not mov|do not move|not moment", re.IGNORECASE)
+
+
+def clean_instruction(raw):
+    """Decode an instruction; repairs UTF-8 text that was read as Mac Roman ("counter‚Äôs")."""
+    text = raw.decode("utf-8").strip()
+    if "‚Ä" in text:
+        try:
+            text = text.encode("mac_roman").decode("utf-8")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+    return " ".join(text.split())
 
 
 def load_audit_exclusions(path):
@@ -152,9 +172,9 @@ def main():
     ap.add_argument("out_dir")
     ap.add_argument("--img-dir", default=None, help="image folder (default <out_dir>/img)")
     ap.add_argument("--max-episodes", type=int, default=None)
-    ap.add_argument("--exclude-audit", default=None, help="audit JSON with episodes to drop")
+    ap.add_argument("--exclude-audit", nargs="+", default=[], help="audit JSONs with episodes to drop")
     args = ap.parse_args()
-    excluded = load_audit_exclusions(args.exclude_audit) if args.exclude_audit else set()
+    excluded = set().union(*(load_audit_exclusions(p) for p in args.exclude_audit))
 
     cfg = SOURCES[args.source]
     H = cfg["horizon"]
@@ -188,6 +208,9 @@ def main():
                 continue
             if ep_id in excluded:
                 stats["episodes_excluded_by_audit"] += 1
+                continue
+            if NON_TASK_INSTRUCTION.search(ep["instruction"]):
+                stats["episodes_non_task_instruction"] += 1
                 continue
             split = episode_split(file_split, ep_id)
             windows = window_labels(ep, H)

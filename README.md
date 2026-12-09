@@ -12,7 +12,7 @@ Converters (run them with the TensorFlow environment of the data workspace, whic
 ```bash
 R=embodied-typed-decision-model/scripts
 .venv/bin/python -I $R/convert_rlds_actions.py bridge data/s2/bridge out/v2/s2/bridge --img-dir out/s2/bridge/img \
-    --exclude-audit out/audit/bridge_label_audit.json
+    --exclude-audit out/audit/bridge_label_audit.json out/audit/bridge_instruction_audit/exclusions.json
 .venv/bin/python -I $R/convert_rlds_actions.py rt1 data/s2/rt1 out/v2/s2/rt1 --img-dir out/s2/rt1/img
 .venv/bin/python -I $R/convert_rlds_actions.py libero data/s1/libero_rlds out/v2/s1/libero_demo   # images mirrored, own img/ folder
 .venv/bin/python -I $R/convert_robovqa.py data/s3_robovqa out/v2/s3/robovqa --img-dir out/s3/robovqa/img --holdout-goals 15
