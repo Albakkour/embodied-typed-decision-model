@@ -1,6 +1,7 @@
 # Full run: Qwen3.5-4B + LoRA on the language model, vision tower frozen.
-# Needs a GPU with >= 24 GB (RTX 4090/5090, A100). Data paths are relative to
-# `data.root`, which itself is relative to this repository (or absolute / $VAR).
+# Needs a GPU with >= 24 GB (RTX 4090/5090, A100, H100). Data paths are relative to
+# `data.root`, which itself is relative to this repository (or absolute / $VAR); on
+# another machine pass --set data.root=<unpacked tar> (scripts/pack_training_data.py).
 output_dir: runs/qwen3.5-4b-lora_v2
 
 model:
@@ -28,7 +29,7 @@ data:
     libero: out/v2/s1/libero_demo   # images mirrored back to the true camera view (convert_rlds_actions.py)
     robovqa: out/s3/robovqa         # last frame of each clip
     ebman: data/eb_man_traj         # extracted with scripts/extract_zip_images.py (data workspace)
-    ebalfred: data/eb_alfred_traj   # idem; only used if EB-ALFRED is not excluded
+    ebalfred: data/eb_alfred_traj   # idem; only if EB-ALFRED files are added back to S3
   # Schema v2 (docs/schema_v2.md, section 7): question families whose text-only baseline
   # beats chance by more than 15 points are left out, and the action history is hidden
   # for S1/S2 because repeating the last action already answers ~45-60 % of next_action.
@@ -54,8 +55,8 @@ data:
       weight: 0.2
       files: [out/v2/s3/robovqa/decisions_train.jsonl, out/v2/s3/robovqa/decisions_test.jsonl,
               out/v2/s3/robovqa/decisions_test_heldout.jsonl,   # held-out goals (convert_robovqa.py --holdout-goals 15)
-              out/v2/s3/ebman/decisions_train.jsonl, out/v2/s3/ebman/decisions_test.jsonl,
-              out/v2/s3/eb_alfred/decisions_train.jsonl, out/v2/s3/eb_alfred/decisions_test.jsonl]
+              out/v2/s3/ebman/decisions_train.jsonl, out/v2/s3/ebman/decisions_test.jsonl]
+              # EB-ALFRED (out/v2/s3/eb_alfred/) is left out: all its families fail the text-only rule.
     S4:
       weight: 0.2
       files: [out/v2/s4/decisions_train.jsonl, out/v2/s4/decisions_test.jsonl]
@@ -70,7 +71,10 @@ train:
   weight_decay: 0.0
   max_grad_norm: 1.0
   log_every: 10
-  eval_every: 500
+  eval_every: 500           # also saves checkpoint-<step>/ (adapter + optimizer state, for --resume)
+  keep_last: 3              # older checkpoints are deleted; best/ is kept apart
   eval_batch_size: 16
   max_eval_records: 4000
-  num_workers: 4
+  num_workers: 6
+# 3000 steps x 32 = 96k questions, about a third of the 271k training questions
+# (S1, the smallest stream, is seen about twice at its 15 % share).

@@ -1,11 +1,12 @@
 # Training environment (separate from the LIBERO one). Install torch for your CUDA first, e.g.
 #   uv venv --python 3.11 .venv-train
 #   uv pip install --python .venv-train/bin/python torch torchvision --index-url https://download.pytorch.org/whl/cu128
-transformers>=5
-peft
+transformers==5.24.1   # versions tested with the smoke runs (torch 2.11 + cu128)
+peft==0.22.0
 accelerate
 pillow
 pyyaml
 numpy
 pytest
-# On the training GPU also: flash-linear-attention causal-conv1d (fast Gated DeltaNet kernels)
+# On the training GPU also: flash-linear-attention causal-conv1d (fast Gated DeltaNet kernels;
+# jobs/setup_train_env.sh installs them)

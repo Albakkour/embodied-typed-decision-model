@@ -144,15 +144,26 @@ class DecisionDataset:
     def __init__(self, records, shuffle_choice_options=False, seed=0):
         self.records = records
         self.shuffle = shuffle_choice_options
-        self.rng = random.Random(seed)
+        self.seed = seed
+        self.rng = None
 
     def __len__(self):
         return len(self.records)
 
+    def _rng(self):
+        # One generator per DataLoader worker: a generator created in __init__ would be
+        # copied into every worker, which would then draw the same option orders.
+        if self.rng is None:
+            import torch
+
+            info = torch.utils.data.get_worker_info()
+            self.rng = random.Random(self.seed if info is None else f"{self.seed}:{info.seed}")
+        return self.rng
+
     def __getitem__(self, i):
         rec = self.records[i]
         if self.shuffle:
-            rec = shuffle_options(rec, self.rng)
+            rec = shuffle_options(rec, self._rng())
         image = Image.open(rec["_image_path"]).convert("RGB") if rec.get("_image_path") else None
         return rec, image
 
@@ -182,8 +193,13 @@ class DecisionCollator:
             if rec["qtype"] == "score":
                 meta["score_value"] = score_value(rec)
             metas.append(meta)
-        enc = self.processor(text=texts, images=images or None, padding=True, return_tensors="pt",
-                             truncation=self.max_length is not None, max_length=self.max_length)
+        # No truncation: the tokenizer cuts on the right, which would drop the decision token
+        # (and with an image, break the image-token count). Over-long rows fail loudly instead.
+        enc = self.processor(text=texts, images=images or None, padding=True, return_tensors="pt")
+        if self.max_length and enc["input_ids"].shape[1] > self.max_length:
+            lengths = enc["attention_mask"].sum(1).tolist()
+            too_long = [(m["id"], n) for m, n in zip(metas, lengths) if n > self.max_length]
+            raise ValueError(f"prompt longer than data.max_length={self.max_length}: {too_long}")
         k = max(len(c) for c in cand)
         cand_ids = torch.zeros(len(items), k, dtype=torch.long)
         cand_mask = torch.zeros(len(items), k, dtype=torch.bool)

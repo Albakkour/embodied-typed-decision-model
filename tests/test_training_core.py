@@ -1,4 +1,5 @@
-"""Unit tests for the model-independent training code: prompts, targets, metrics, calibration.
+"""Unit tests for the model-independent training code: prompts, targets, metrics, calibration,
+checkpoint bookkeeping.
 
 Run with `.venv-train/bin/python -m pytest tests/test_training_core.py`.
 """
@@ -10,6 +11,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.training.calibration import fit_temperature, softmax  # noqa: E402
+from src.training.checkpoint import (STATE_FILE, list_checkpoints, prune_checkpoints,  # noqa: E402
+                                     resolve_resume, save_best, validation_score)
 from src.training.data import assign_split, group_key, stream_weights  # noqa: E402
 from src.training.metrics import expected_calibration_error, summarize  # noqa: E402
 from src.training.prompting import (SCORE_BINS, candidate_labels, prompt_text,  # noqa: E402
@@ -95,3 +98,40 @@ def test_temperature_fixes_overconfidence():
         targets.append(int(rng.choice(4, p=softmax(true_logits))))
         logits.append(true_logits * 3.0)  # model 3x too sharp
     assert abs(fit_temperature(logits, targets) - 3.0) < 0.4
+
+
+def _fake_checkpoint(out, step, complete=True):
+    path = out / f"checkpoint-{step}"
+    path.mkdir()
+    (path / "adapter_model.safetensors").write_text("x")
+    if complete:
+        (path / STATE_FILE).write_text("x")
+    return path
+
+
+def test_resume_picks_latest_complete_checkpoint(tmp_path):
+    assert resolve_resume(tmp_path, "auto") is None
+    _fake_checkpoint(tmp_path, 500)
+    _fake_checkpoint(tmp_path, 1000)
+    _fake_checkpoint(tmp_path, 1500, complete=False)  # job died while saving
+    assert resolve_resume(tmp_path, "auto").name == "checkpoint-1000"
+    assert resolve_resume(tmp_path, "none") is None
+    with pytest.raises(FileNotFoundError):
+        resolve_resume(tmp_path, str(tmp_path / "checkpoint-1500"))
+
+
+def test_prune_keeps_the_most_recent(tmp_path):
+    for step in (500, 1000, 1500, 2000):
+        _fake_checkpoint(tmp_path, step)
+    assert prune_checkpoints(tmp_path, 2) == ["checkpoint-500", "checkpoint-1000"]
+    assert [s for s, _ in list_checkpoints(tmp_path)] == [1500, 2000]
+    assert prune_checkpoints(tmp_path, 0) == []
+
+
+def test_validation_score_averages_question_types(tmp_path):
+    metrics = {"choice/ALL": {"nll": 1.0}, "noul/ALL": {"nll": 0.5}, "choice/S2/rt1": {"nll": 9.0}}
+    assert validation_score(metrics) == 0.75
+    ckpt = _fake_checkpoint(tmp_path, 500)
+    save_best(ckpt, tmp_path, 500, 0.75, metrics)
+    assert (tmp_path / "best" / "best.json").exists()
+    assert not (tmp_path / "best" / STATE_FILE).exists()
