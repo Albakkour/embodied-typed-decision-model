@@ -25,6 +25,10 @@ keys:
 
 Limits of the model, not of S1-Arena: at most 10 choice options (letters A-J) and 10 score levels; a question with
 more is refused ("rejected: ..."), so it scores 0 as S1-Arena prescribes for inputs a model cannot take.
+One exception: a choice whose options are shifts of the gripper along x/y/z by a few step sizes plus open/close
+(embodied/tabletop_loop, 14 options) is asked as two questions, the direction among the eight motion primitives
+the model was trained on (forward = +y, right = +x, up = +z) and the step size; an option's probability is
+P(direction) x P(size), and P(direction) alone for open/close. Two forward passes per decision.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -44,6 +49,67 @@ from .base import ModelAdapter
 
 REJECTED = "rejected: "  # prefix of final errors (s1arena.runner.is_final): not retried
 QTYPE = {"choice": "choice", "boolean": "noul", "score": "score"}  # S1-Arena type -> EDAN70 qtype
+
+
+MOTION_KEY = re.compile(r"^([xyz])([+-])(\d+)cm$")
+AXIS_PRIMITIVE = {("y", "+"): "move_forward", ("y", "-"): "move_backward", ("x", "-"): "move_left",
+                  ("x", "+"): "move_right", ("z", "+"): "move_up", ("z", "-"): "move_down"}
+GRIP_KEYS = ("open_gripper", "close_gripper")
+PRIMITIVE_ORDER = ("move_forward", "move_backward", "move_left", "move_right", "move_up", "move_down",
+                   "open_gripper", "close_gripper")
+DIRECTION_TEXT = {
+    "move_forward": "Move the gripper forward, away from the robot base (+y).",
+    "move_backward": "Move the gripper backward, toward the robot base (-y).",
+    "move_left": "Move the gripper to the robot's left (-x).",
+    "move_right": "Move the gripper to the robot's right (+x).",
+    "move_up": "Raise the gripper, away from the table (+z).",
+    "move_down": "Lower the gripper, toward the table (-z).",
+    "open_gripper": "Open the gripper to release what it holds.",
+    "close_gripper": "Close the gripper to grasp what is between its fingers.",
+}
+CHOICE_LIMIT = 10  # letters A-J
+
+
+def motion_factors(question) -> tuple[list[str], list[int], dict[str, tuple[str, int | None]]] | None:
+    """(direction keys, step sizes in cm, option -> (direction, size or None)) for a choice with more than
+    CHOICE_LIMIT options that are all axis shifts or gripper commands; None for any other question."""
+    if question.type != "choice" or len(question.criteria) <= CHOICE_LIMIT:
+        return None
+    parts: dict[str, tuple[str, int | None]] = {}
+    for key in question.criteria:
+        if key in GRIP_KEYS:
+            parts[key] = (key, None)
+            continue
+        m = MOTION_KEY.match(key)
+        if not m:
+            return None
+        parts[key] = (AXIS_PRIMITIVE[(m[1], m[2])], int(m[3]))
+    directions = [d for d in PRIMITIVE_ORDER if any(p[0] == d for p in parts.values())]
+    sizes = sorted({p[1] for p in parts.values() if p[1] is not None})
+    if not 2 <= len(sizes) <= CHOICE_LIMIT:
+        return None
+    return directions, sizes, parts
+
+
+def factored_examples(fields: dict[str, str], name: str, question, factors) -> dict[str, dict[str, Any]]:
+    """The direction and step-size questions that replace one factorable choice."""
+    directions, sizes, _ = factors
+    base = question.instructions.strip()
+    direction = {"id": f"{name}#direction", "qtype": "choice", "state_fields": fields, "state_vector": None,
+                 "question": base + " Choose the direction of the next primitive; its step size is asked separately.",
+                 "option_keys": directions, "options": [DIRECTION_TEXT[d] for d in directions]}
+    size = {"id": f"{name}#size", "qtype": "choice", "state_fields": fields, "state_vector": None,
+            "question": base + " If the next primitive shifts the gripper, how long should the step be?",
+            "option_keys": [f"{s}cm" for s in sizes], "options": [f"A step of {s / 100:.2f} m." for s in sizes]}
+    return {"direction": direction, "size": size}
+
+
+def combine_factors(factors, p_direction: list[float], p_size: list[float]) -> list[float]:
+    """Option probabilities in criteria order from the two factor distributions (they sum to 1)."""
+    directions, sizes, parts = factors
+    pd = dict(zip(directions, p_direction))
+    ps = dict(zip(sizes, p_size))
+    return [pd[d] * (1.0 if s is None else ps[s]) for d, s in parts.values()]
 
 
 def repo_root() -> Path:
@@ -238,23 +304,34 @@ class Edan70Model(ModelAdapter):
             rows: list[dict[str, Any]] = []
             refused: list[dict[str, str]] = [{} for _ in jobs]
             failed: list[dict[str, str]] = [{} for _ in jobs]
+            factored: dict[tuple[int, str], Any] = {}
             for j, (request, _) in enumerate(jobs):
                 fields = state_fields(request.state)
                 for name, question in request.questions.items():
-                    rec = flat_example(fields, name, question)
-                    try:
-                        labels = candidate_labels(rec)
-                    except ValueError as error:  # more than 10 options or levels
-                        refused[j][name] = str(error).removeprefix(f"{name}: ")
-                        continue
-                    text = self._prompt(rec)
-                    length = len(self._processor.tokenizer(text, add_special_tokens=False)["input_ids"])
-                    if length > self.maxlen:
-                        refused[j][name] = f"prompt of {length} tokens, more than maxlen={self.maxlen}"
-                        continue
-                    rows.append({"job": j, "name": name, "qtype": rec["qtype"], "text": text,
-                                 "labels": labels, "length": length})
+                    factors = motion_factors(question)
+                    if factors:
+                        factored[(j, name)] = factors
+                        recs = factored_examples(fields, name, question, factors)
+                    else:
+                        recs = {None: flat_example(fields, name, question)}
+                    staged = []
+                    for part, rec in recs.items():
+                        try:
+                            labels = candidate_labels(rec)
+                        except ValueError as error:  # more than 10 options or levels
+                            refused[j][name] = str(error).removeprefix(f"{rec['id']}: ")
+                            break
+                        text = self._prompt(rec)
+                        length = len(self._processor.tokenizer(text, add_special_tokens=False)["input_ids"])
+                        if length > self.maxlen:
+                            refused[j][name] = f"prompt of {length} tokens, more than maxlen={self.maxlen}"
+                            break
+                        staged.append({"job": j, "name": name, "part": part, "qtype": rec["qtype"], "text": text,
+                                       "labels": labels, "length": length})
+                    else:
+                        rows += staged
             answers: list[dict[str, Answer]] = [{} for _ in jobs]
+            parts: dict[tuple[int, str], dict[str, list[float]]] = {}
             for batch in self._batches(rows):
                 try:
                     logits = self._forward(batch)
@@ -268,7 +345,15 @@ class Edan70Model(ModelAdapter):
                 for r, lg in zip(batch, logits):
                     question = jobs[r["job"]][0].questions[r["name"]]
                     probs = softmax(lg, self.temperatures.get(r["qtype"], 1.0))
-                    answers[r["job"]][r["name"]] = Answer(probs=to_arena_probs(question, probs))
+                    if r["part"] is None:
+                        answers[r["job"]][r["name"]] = Answer(probs=to_arena_probs(question, probs))
+                    else:
+                        parts.setdefault((r["job"], r["name"]), {})[r["part"]] = probs
+            for (j, name), factors in factored.items():
+                got = parts.get((j, name), {})
+                if "direction" in got and "size" in got:
+                    probs = combine_factors(factors, got["direction"], got["size"])
+                    answers[j][name] = Answer(probs=to_arena_probs(jobs[j][0].questions[name], probs))
             per_job = round((time.perf_counter() - started) * 1000 / max(1, len(jobs)), 1)
 
         responses = []
