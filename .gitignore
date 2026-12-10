@@ -39,3 +39,6 @@ data/debug/
 # Training
 .venv-train/
 runs/
+
+# Generated demo page (scripts/make_demo.py)
+demo/

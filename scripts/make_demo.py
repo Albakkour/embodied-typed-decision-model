@@ -192,6 +192,7 @@ def episode_data(steps, labels, preds, size):
 
 PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>__TITLE__</title>
+<meta name="claude:search" content="Demo page of a typed-decision vision-language model on robot test data. Cards show camera images, a question and probability bars per answer option for each model, with the correct answer marked; an episode player steps through a robot episode decision by decision. Also called a model prediction viewer or decision explorer.">
 <style>
 body{margin:0;font:16px/1.45 Inter,Arial,sans-serif;background:#F7F6F2;color:#14213D}
 header,section{padding:28px max(4vw,16px)} h1{font-size:34px;margin:0 0 6px} h2{font-size:26px;margin:0 0 12px}
