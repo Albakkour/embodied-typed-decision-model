@@ -16,6 +16,10 @@ the data from --data-config, and the temperatures fitted on the training val spl
         --adapter runs/qwen3.5-4b-lora_v2/best --data-config configs/eval_erqa.yaml \
         --temperatures runs/qwen3.5-4b-lora_v2/best/eval/temperatures.json --name eval_erqa
 Writes <adapter or output_dir>/<name>/ (metrics.json, predictions_test.jsonl).
+
+--adapter-scale s multiplies the LoRA update by s (0 = base model, 1 = as trained) and appends `_s<s>`
+to the output folder name, e.g. best/eval_s0.5 and best/eval_erqa_s0.5. Fit the temperatures for a scale
+on val first (no --temperatures), then pass that folder's temperatures.json to the benchmark run.
 """
 import argparse
 import json
@@ -31,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.training.config import load_config  # noqa: E402
 from src.training.data import DecisionCollator, DecisionDataset, load_splits  # noqa: E402
 from src.training.evaluation import collect_logits, fit_temperatures, report  # noqa: E402
-from src.training.model import DTYPES, label_token_ids, load_model, load_processor  # noqa: E402
+from src.training.model import DTYPES, label_token_ids, load_model, load_processor, scale_lora  # noqa: E402
 
 
 def main():
@@ -45,7 +49,11 @@ def main():
     parser.add_argument("--temperatures", default=None,
                         help="temperatures.json to apply instead of fitting on val (val is then not evaluated)")
     parser.add_argument("--name", default="eval", help="output folder name under the adapter / output_dir")
+    parser.add_argument("--adapter-scale", type=float, default=1.0,
+                        help="multiply the LoRA update by this factor; the folder name gets the suffix _s<scale>")
     args = parser.parse_args()
+    if args.adapter_scale != 1.0 and not args.adapter:
+        parser.error("--adapter-scale needs --adapter")
     cfg = load_config(args.config, args.set)
     if args.data_config:
         with open(args.data_config) as f:
@@ -55,7 +63,8 @@ def main():
             data["root"] = yaml.safe_load(root_override[-1].split("=", 1)[1])
         cfg["data"] = data
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    out_dir = Path(args.adapter or cfg["output_dir"]) / args.name
+    name = args.name if args.adapter_scale == 1.0 else f"{args.name}_s{args.adapter_scale:g}"
+    out_dir = Path(args.adapter or cfg["output_dir"]) / name
     out_dir.mkdir(parents=True, exist_ok=True)
 
     splits, stats = load_splits(cfg["data"])
@@ -67,6 +76,8 @@ def main():
                                 include_state=cfg["data"].get("include_state", True),
                                 max_length=cfg["data"].get("max_length"))
     model = load_model(cfg["model"], adapter_path=args.adapter).to(device)
+    if args.adapter_scale != 1.0:
+        print(f"LoRA scaled by {args.adapter_scale:g} in {scale_lora(model, args.adapter_scale)} layers")
     amp_dtype = DTYPES[cfg["model"].get("dtype", "bfloat16")] if device.type == "cuda" else None
     if amp_dtype == torch.float32:
         amp_dtype = None
@@ -88,7 +99,7 @@ def main():
             temperatures = {k: float(v) for k, v in json.load(f).items()}
     else:
         temperatures = fit_temperatures(rows["val"])
-    metrics = {"temperatures": temperatures,
+    metrics = {"temperatures": temperatures, "adapter_scale": args.adapter_scale,
                "temperatures_from": args.temperatures or "val",
                "test_raw": report(rows["test"]),
                "test_calibrated": report(rows["test"], temperatures)}

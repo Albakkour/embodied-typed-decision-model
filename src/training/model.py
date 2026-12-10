@@ -67,6 +67,27 @@ def load_model(cfg, lora_cfg=None, adapter_path=None):
     return model
 
 
+def scale_lora(model, scale):
+    """Multiply the LoRA update of every adapted layer by `scale` (0 = base model, 1 = adapter as trained).
+
+    A scale below 1 interpolates between the base model and the trained adapter, which can keep
+    more of the base model's out-of-domain behaviour. Returns the number of scaled layers.
+    """
+    from peft.tuners.lora import LoraLayer
+
+    if scale < 0:
+        raise ValueError(f"adapter scale must be >= 0, got {scale}")
+    n = 0
+    for module in model.modules():
+        if isinstance(module, LoraLayer):
+            for name in module.scaling:
+                module.scaling[name] *= scale
+            n += 1
+    if n == 0:
+        raise ValueError("no LoRA layers found: is an adapter loaded?")
+    return n
+
+
 def trainable_summary(model):
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total = sum(p.numel() for p in model.parameters())

@@ -135,3 +135,53 @@ def test_validation_score_averages_question_types(tmp_path):
     save_best(ckpt, tmp_path, 500, 0.75, metrics)
     assert (tmp_path / "best" / "best.json").exists()
     assert not (tmp_path / "best" / STATE_FILE).exists()
+
+
+def test_scale_lora_interpolates_between_base_and_adapter():
+    torch = pytest.importorskip("torch")
+    peft = pytest.importorskip("peft")
+    from src.training.model import scale_lora
+
+    def make():
+        torch.manual_seed(0)
+        base = torch.nn.Sequential(torch.nn.Linear(8, 8), torch.nn.ReLU(), torch.nn.Linear(8, 4))
+        model = peft.get_peft_model(base, peft.LoraConfig(r=4, lora_alpha=8, target_modules=["0", "2"]))
+        for name, p in model.named_parameters():
+            if "lora_B" in name:  # B starts at zero; make the adapter change the output
+                torch.nn.init.normal_(p)
+        return model.eval()
+
+    x = torch.randn(5, 8)
+    with torch.no_grad():
+        full = make()(x)
+        m0 = make()
+        with m0.disable_adapter():
+            base_out = m0(x)
+        assert not torch.allclose(full, base_out)
+        m = make()
+        assert scale_lora(m, 0.0) == 2
+        assert torch.allclose(m(x), base_out, atol=1e-6)
+        m = make()
+        scale_lora(m, 1.0)
+        assert torch.allclose(m(x), full, atol=1e-6)
+        m = make()
+        scale_lora(m, 0.5)
+        half = m(x)
+        assert not torch.allclose(half, full) and not torch.allclose(half, base_out)
+    with pytest.raises(ValueError):
+        scale_lora(torch.nn.Linear(2, 2), 0.5)
+    with pytest.raises(ValueError):
+        scale_lora(make(), -1.0)
+
+
+def test_collect_results_finds_scaled_eval_folders(tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from collect_results import eval_folders
+
+    for name in ("eval", "eval_s0.5", "eval_s0.75", "eval_erqa", "eval_erqa_s0.5", "eval_sx"):
+        (tmp_path / name).mkdir()
+    assert [(f.name, s) for f, s in eval_folders(tmp_path, "eval")] == \
+        [("eval", None), ("eval_s0.5", "0.5"), ("eval_s0.75", "0.75")]
+    assert [(f.name, s) for f, s in eval_folders(tmp_path, "eval_erqa")] == \
+        [("eval_erqa", None), ("eval_erqa_s0.5", "0.5")]
+    assert eval_folders(tmp_path / "missing", "eval") == [(tmp_path / "missing" / "eval", None)]

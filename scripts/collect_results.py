@@ -9,6 +9,7 @@ For every run folder given, the evaluations found are:
     <run>/best/eval         LoRA, best validation checkpoint
     <run>/final/eval        LoRA, last step
     ... and the same three with eval_erqa (scripts/evaluate.py --name eval_erqa)
+    ... and eval_s<x> / eval_erqa_s<x> (scripts/evaluate.py --adapter-scale x), shown as "<variant> x<x>"
 
 Usage:
     .venv-train/bin/python scripts/collect_results.py runs/qwen3.5-4b-lora_v2 runs/qwen3.5-0.8b-lora_v2 \
@@ -19,6 +20,7 @@ import argparse
 import collections
 import csv
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -72,6 +74,16 @@ def group_metrics(rows, temps, key):
     return out
 
 
+def eval_folders(parent, name):
+    """[(folder, scale)]: <name> (scale None) plus the <name>_s<scale> folders of evaluate.py --adapter-scale."""
+    found = [(parent / name, None)]
+    if parent.is_dir():
+        pattern = re.compile(re.escape(name) + r"_s(\d+(?:\.\d+)?)$")
+        scaled = [(d, m.group(1)) for d in parent.iterdir() if (m := pattern.match(d.name)) and d.is_dir()]
+        found += sorted(scaled, key=lambda x: float(x[1]))
+    return found
+
+
 def stream_of(r):
     return r.get("_stream") or r["source"].split("/")[0]
 
@@ -118,13 +130,14 @@ def main():
         label = run_label(run)
         for variant, sub in VARIANTS:
             for name, table, key in (("eval", test, stream_of), ("eval_erqa", erqa, erqa_type)):
-                folder = run / sub / name
-                loaded = load_eval(folder)
-                if loaded is None:
-                    missing.append(str(folder))
-                    continue
-                temps, rows = loaded
-                table.append(((label, variant), group_metrics(rows, temps, key)))
+                for folder, scale in eval_folders(run / sub, name):
+                    loaded = load_eval(folder)
+                    if loaded is None:
+                        missing.append(str(folder))
+                        continue
+                    temps, rows = loaded
+                    shown = variant if scale is None else f"{variant} x{scale}"
+                    table.append(((label, shown), group_metrics(rows, temps, key)))
 
     md = ["# Results", "",
           "Accuracy, Brier and ECE after temperature scaling (temperatures fitted on the training val split); "
