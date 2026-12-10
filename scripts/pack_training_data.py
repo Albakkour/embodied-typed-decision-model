@@ -76,9 +76,10 @@ def collect(config_paths):
                         if not any(_kept(q, exclude) for q in (flatten(raw) if is_v2(raw) else [raw])):
                             continue  # every question of this record is excluded by the config
                         used = True
-                        img = resolver.path(raw.get("image"))
-                        if img is not None:
-                            files[os.path.relpath(img, root)] = "image"
+                        imgs = resolver.paths(raw["image"]) if raw.get("image") else None
+                        if imgs is not None:
+                            for img in imgs:
+                                files[os.path.relpath(img, root)] = "image"
                         elif raw.get("image"):
                             missing_images += 1
                 if used:

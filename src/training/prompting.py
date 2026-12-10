@@ -136,38 +136,65 @@ def format_state(state, digits=3):
     return "Robot state: [" + ", ".join(f"{float(x):.{digits}f}" for x in state) + "]"
 
 
-def prompt_text(record, include_state=True):
-    """User-turn text (without the image placeholder) for one record."""
-    parts = []
+def prompt_parts(record, include_state=True):
+    """(head, question, tail): the lines before the question, the question text, the lines after."""
+    head = []
     v2 = is_flat_v2(record)
     if v2 and record.get("state_fields"):
-        parts.append(format_state_fields(record["state_fields"]))
+        head.append(format_state_fields(record["state_fields"]))
     if include_state:
         state = format_state(record.get("state_vector") if v2 else record.get("state"))
         if state:
-            parts.append(state)
-    parts.append(record["question"].strip())
+            head.append(state)
+    tail = []
     qtype = record["qtype"]
     if qtype == "score" and v2:
-        parts.append("Levels:\n" + "\n".join(f"{i}. {lvl}" for i, lvl in enumerate(record["options"])))
-        parts.append(SCORE_LEVEL_INSTRUCTION)
+        tail.append("Levels:\n" + "\n".join(f"{i}. {lvl}" for i, lvl in enumerate(record["options"])))
+        tail.append(SCORE_LEVEL_INSTRUCTION)
     elif qtype == "choice":
-        parts.append("Options:\n" + "\n".join(
+        tail.append("Options:\n" + "\n".join(
             f"{lab}. {opt}" for lab, opt in zip(CHOICE_LABELS, record["options"])))
-        parts.append(CHOICE_INSTRUCTION)
+        tail.append(CHOICE_INSTRUCTION)
     elif qtype == "noul":
-        parts.append(NOUL_INSTRUCTION)
+        tail.append(NOUL_INSTRUCTION)
     elif qtype == "score":
-        parts.append(SCORE_INSTRUCTION)
+        tail.append(SCORE_INSTRUCTION)
     else:
         raise ValueError(f"unknown qtype {qtype!r}")
-    return "\n".join(parts)
+    return head, record["question"].strip(), tail
 
 
-def chat_messages(record, has_image, include_state=True):
-    """Messages in the Hugging Face multimodal chat format."""
-    content = [{"type": "image"}] if has_image else []
-    content.append({"type": "text", "text": prompt_text(record, include_state)})
+def prompt_text(record, include_state=True):
+    """User-turn text (without the image placeholders) for one record."""
+    head, question, tail = prompt_parts(record, include_state)
+    return "\n".join(head + [question] + tail)
+
+
+def chat_messages(record, n_images, include_state=True):
+    """Messages in the Hugging Face multimodal chat format.
+
+    n_images (an int, or a bool for zero / one image) placeholders go before the text, unless the
+    record has `image_positions` (character offsets into the question, as in ERQA's
+    visual_indices): then each image is placed at its offset and the question is cut there.
+    """
+    n = int(n_images)
+    positions = record.get("image_positions")
+    if n == 0 or not positions or not any(positions):
+        content = [{"type": "image"}] * n
+        content.append({"type": "text", "text": prompt_text(record, include_state)})
+        return [{"role": "user", "content": content}]
+    if len(positions) != n:
+        raise ValueError(f"{record.get('id')}: {n} images but {len(positions)} image_positions")
+    head, question, tail = prompt_parts(record, include_state)
+    content, text, last = [], "\n".join(head + [""]) if head else "", 0
+    for pos in sorted(positions):
+        pos = min(pos, len(question))
+        text += question[last:pos]
+        if text:
+            content.append({"type": "text", "text": text})
+        content.append({"type": "image"})
+        text, last = "", pos
+    content.append({"type": "text", "text": "\n".join([text + question[last:]] + tail)})
     return [{"role": "user", "content": content}]
 
 

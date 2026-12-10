@@ -61,9 +61,15 @@ class ImageResolver:
         self.root = root
         self.image_roots = {k: os.path.join(root, v) for k, v in (image_roots or {}).items()}
 
+    def paths(self, ref):
+        """Absolute paths of an image reference or a list of them; None if any cannot be used."""
+        refs = ref if isinstance(ref, list) else [ref]
+        out = [self.path(r) for r in refs]
+        return None if any(p is None for p in out) else out
+
     def path(self, ref):
         """Absolute path of an image reference, or None if it cannot be used."""
-        if not ref or ":" not in ref:
+        if not isinstance(ref, str) or ":" not in ref:
             return None
         prefix, rel = ref.split(":", 1)
         base = self.image_roots.get(prefix)
@@ -74,7 +80,7 @@ class ImageResolver:
 
 
 def load_splits(cfg):
-    """Return ({split: [record, ...]}, stats). Each record gets `_stream` and `_image_path`."""
+    """Return ({split: [record, ...]}, stats). Each record gets `_stream`, `_image_paths` (list) and `_image_path` (the first)."""
     # Relative roots are taken from the repository root; $VARS are expanded.
     repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     root = os.path.join(repo_root, os.path.expanduser(os.path.expandvars(cfg["root"])))
@@ -100,8 +106,8 @@ def load_splits(cfg):
                     if limit and n >= limit:
                         break
                     raw = json.loads(line)
-                    image_path = resolver.path(raw.get("image"))
-                    if raw.get("image") and image_path is None:
+                    image_paths = resolver.paths(raw["image"]) if raw.get("image") else []
+                    if raw.get("image") and image_paths is None:
                         stats[f"{stream}:image_unavailable"] += 1
                         if missing == "skip":
                             continue
@@ -116,7 +122,8 @@ def load_splits(cfg):
                             rec["state_fields"] = {k: v for k, v in rec["state_fields"].items()
                                                    if k not in hidden}
                         rec["_stream"] = stream
-                        rec["_image_path"] = image_path
+                        rec["_image_paths"] = image_paths or []
+                        rec["_image_path"] = image_paths[0] if image_paths else None  # first image (reports)
                         try:
                             candidate_labels(rec)
                             target_distribution(rec)
@@ -164,8 +171,10 @@ class DecisionDataset:
         rec = self.records[i]
         if self.shuffle:
             rec = shuffle_options(rec, self._rng())
-        image = Image.open(rec["_image_path"]).convert("RGB") if rec.get("_image_path") else None
-        return rec, image
+        paths = rec.get("_image_paths")
+        if paths is None:  # records built outside load_splits
+            paths = [rec["_image_path"]] if rec.get("_image_path") else []
+        return rec, [Image.open(p).convert("RGB") for p in paths]
 
 
 class DecisionCollator:
@@ -181,12 +190,11 @@ class DecisionCollator:
         import torch
 
         texts, images, cand, targets, metas = [], [], [], [], []
-        for rec, image in items:
-            messages = chat_messages(rec, image is not None, self.include_state)
+        for rec, imgs in items:
+            messages = chat_messages(rec, len(imgs), self.include_state)
             texts.append(self.processor.apply_chat_template(
                 messages, tokenize=False, add_generation_prompt=True, enable_thinking=False))
-            if image is not None:
-                images.append(image)
+            images.extend(imgs)  # flat list, in placeholder order across the batch
             cand.append([self.label_token_ids[lab] for lab in candidate_labels(rec)])
             targets.append(target_distribution(rec))
             meta = {k: rec.get(k) for k in ("id", "source", "qtype", "answer", "question_name", "_stream")}

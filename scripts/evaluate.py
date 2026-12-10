@@ -9,6 +9,13 @@ Usage:
     .venv-train/bin/python scripts/evaluate.py configs/train_smoke.yaml            # base model, no LoRA
 
 Writes <adapter or output_dir>/eval/: metrics.json, temperatures.json, predictions_test.jsonl.
+
+Benchmarks (e.g. ERQA, configs/eval_erqa.yaml) are test-only: take the model from the training config,
+the data from --data-config, and the temperatures fitted on the training val split:
+    .venv-train/bin/python scripts/evaluate.py configs/train_qwen3.5-4b_v2.yaml \
+        --adapter runs/qwen3.5-4b-lora_v2/best --data-config configs/eval_erqa.yaml \
+        --temperatures runs/qwen3.5-4b-lora_v2/best/eval/temperatures.json --name eval_erqa
+Writes <adapter or output_dir>/<name>/ (metrics.json, predictions_test.jsonl).
 """
 import argparse
 import json
@@ -17,6 +24,7 @@ import sys
 from pathlib import Path
 
 import torch
+import yaml
 from torch.utils.data import DataLoader
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -32,13 +40,28 @@ def main():
     parser.add_argument("--adapter", default=None)
     parser.add_argument("--set", action="append", default=[])
     parser.add_argument("--max-records", type=int, default=None, help="per split, for quick checks")
+    parser.add_argument("--data-config", default=None,
+                        help="YAML whose `data` section replaces the config's (benchmark data)")
+    parser.add_argument("--temperatures", default=None,
+                        help="temperatures.json to apply instead of fitting on val (val is then not evaluated)")
+    parser.add_argument("--name", default="eval", help="output folder name under the adapter / output_dir")
     args = parser.parse_args()
     cfg = load_config(args.config, args.set)
+    if args.data_config:
+        with open(args.data_config) as f:
+            data = yaml.safe_load(f)["data"]
+        root_override = [s for s in args.set if s.startswith("data.root=")]
+        if root_override:  # e.g. the node-local copy of the data on a cluster
+            data["root"] = yaml.safe_load(root_override[-1].split("=", 1)[1])
+        cfg["data"] = data
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    out_dir = Path(args.adapter or cfg["output_dir"]) / "eval"
+    out_dir = Path(args.adapter or cfg["output_dir"]) / args.name
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    splits, _ = load_splits(cfg["data"])
+    splits, stats = load_splits(cfg["data"])
+    problems = {k: v for k, v in stats.items() if "unavailable" in k or "invalid" in k or "missing_file" in k}
+    if problems:
+        print(f"data problems: {problems}")
     processor = load_processor(cfg["model"])
     collator = DecisionCollator(processor, label_token_ids(processor.tokenizer),
                                 include_state=cfg["data"].get("include_state", True),
@@ -50,7 +73,7 @@ def main():
     bs = cfg["train"].get("eval_batch_size", cfg["train"]["batch_size"])
 
     rows = {}
-    for split in ("val", "test"):
+    for split in (("test",) if args.temperatures else ("val", "test")):
         records = list(splits[split])
         if args.max_records:  # fixed random subset so every stream and qtype is covered
             random.Random(0).shuffle(records)
@@ -60,14 +83,20 @@ def main():
         rows[split] = collect_logits(model, loader, device, amp_dtype)
         print(f"{split}: {len(rows[split])} questions")
 
-    temperatures = fit_temperatures(rows["val"])
+    if args.temperatures:
+        with open(args.temperatures) as f:
+            temperatures = {k: float(v) for k, v in json.load(f).items()}
+    else:
+        temperatures = fit_temperatures(rows["val"])
     metrics = {"temperatures": temperatures,
+               "temperatures_from": args.temperatures or "val",
                "test_raw": report(rows["test"]),
                "test_calibrated": report(rows["test"], temperatures)}
     with open(out_dir / "metrics.json", "w") as f:
         json.dump(metrics, f, indent=1)
-    with open(out_dir / "temperatures.json", "w") as f:
-        json.dump(temperatures, f, indent=1)
+    if not args.temperatures:
+        with open(out_dir / "temperatures.json", "w") as f:
+            json.dump(temperatures, f, indent=1)
     with open(out_dir / "predictions_test.jsonl", "w") as f:
         for r in rows["test"]:
             f.write(json.dumps(r) + "\n")
@@ -76,6 +105,10 @@ def main():
             raw = metrics["test_raw"][name]
             print(f"{name:14s} n={m['n']:6d} acc={m['accuracy']:.3f} "
                   f"ece_raw={raw['ece']:.3f} ece_cal={m['ece']:.3f} nll_cal={m['nll']:.3f}")
+    if args.data_config:  # benchmarks: accuracy per source (e.g. ERQA question type)
+        for name, m in metrics["test_calibrated"].items():
+            if not name.endswith("/ALL"):
+                print(f"  {name:40s} n={m['n']:4d} acc={m['accuracy']:.3f}")
     print(f"T = {temperatures}  ->  {out_dir}")
 
 

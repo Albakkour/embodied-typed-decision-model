@@ -1,0 +1,15 @@
+# ERQA (400 questions, test only) for scripts/evaluate.py --data-config. The model, image size and batch
+# size come from the training config given as the first argument. Convert first:
+#   .venv/bin/python -I scripts/convert_erqa.py data/erqa/erqa.tfrecord out/v2/eval/erqa   (data workspace)
+# On another machine pass --set data.root=<folder that holds out/v2/eval/erqa>.
+data:
+  root: ..
+  include_state: true
+  missing_image: skip
+  max_length: 8192          # up to 16 images per question (~150 tokens each at 384 x 384)
+  image_roots:
+    erqa: out/v2/eval/erqa
+  streams:
+    ERQA:
+      weight: 1.0
+      files: [out/v2/eval/erqa/decisions_test.jsonl]

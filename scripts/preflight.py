@@ -104,12 +104,12 @@ def check_lengths(cfg, processor, splits, sample):
     tok, worst = processor.tokenizer, collections.defaultdict(int)
     n_img = {}
     for r in recs:
-        has_img = r["_image_path"] is not None
-        text = processor.apply_chat_template(chat_messages(r, has_img, cfg["data"].get("include_state", True)),
+        paths = r.get("_image_paths") or []
+        text = processor.apply_chat_template(chat_messages(r, len(paths), cfg["data"].get("include_state", True)),
                                              tokenize=False, add_generation_prompt=True, enable_thinking=False)
         n = len(tok(text)["input_ids"])
-        if has_img:
-            with Image.open(r["_image_path"]) as im:  # reads the header only, unless the size is new
+        for path in paths:
+            with Image.open(path) as im:  # reads the header only, unless the size is new
                 if im.size not in n_img:
                     n_img[im.size] = image_tokens(processor, im)
                 n += n_img[im.size]

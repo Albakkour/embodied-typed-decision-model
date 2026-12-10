@@ -4,7 +4,9 @@ One JSON object per line. One record is one decision point (one image, one
 state) that may hold several questions sharing that state:
 
     {"schema_version": "2.0", "source": "S2/bridge", "split": "train", "id": "...",
-     "image": "<prefix>:<path>" | null,
+     "image": "<prefix>:<path>" | ["<prefix>:<path>", ...] | null,
+     "image_positions": [int, ...],                           # optional, with an image list: character
+                                                              # offsets into the instructions (0 = before)
      "state": {"task": "...", "gripper": "open", ...},       # named text fields shown to the model
      "state_vector": [..] | null,                             # numeric state, not rendered as text
      "questions": {name: {"type": "choice" | "noul" | "score",
@@ -38,11 +40,14 @@ def gold(label, dist=None):
     return {"label": str(label), "dist": dist}
 
 
-def make_record(source, split, rec_id, image, state, questions, golds, state_vector=None, meta=None):
+def make_record(source, split, rec_id, image, state, questions, golds, state_vector=None, meta=None,
+                image_positions=None):
     """Build and validate one v2 record."""
     rec = {"schema_version": SCHEMA_VERSION, "source": source, "split": split, "id": rec_id,
            "image": image, "state": state, "state_vector": state_vector,
            "questions": questions, "gold": golds, "meta": meta or {}}
+    if image_positions is not None:
+        rec["image_positions"] = image_positions
     validate(rec)
     return rec
 
@@ -63,6 +68,14 @@ def validate(rec):
             raise ValueError(f"{rid}: missing field {key!r}")
     if rec["schema_version"] != SCHEMA_VERSION:
         raise ValueError(f"{rid}: schema_version {rec['schema_version']!r}")
+    image = rec["image"]
+    if not (image is None or isinstance(image, str)
+            or (isinstance(image, list) and image and all(isinstance(i, str) for i in image))):
+        raise ValueError(f"{rid}: image must be a reference, a non-empty list of them, or null")
+    pos = rec.get("image_positions")
+    if pos is not None and (not isinstance(image, list) or len(pos) != len(image)
+                            or not all(isinstance(x, int) and x >= 0 for x in pos)):
+        raise ValueError(f"{rid}: image_positions needs one offset >= 0 per image of an image list")
     if not isinstance(rec["state"], dict) or not all(
             isinstance(k, str) and isinstance(v, str) for k, v in rec["state"].items()):
         raise ValueError(f"{rid}: state must map field names to text")
@@ -126,6 +139,8 @@ def flatten(rec):
                 "state_fields": rec["state"], "state_vector": rec.get("state_vector"),
                 "qtype": q["type"], "question": q["instructions"], "answer": g["label"],
                 "dist": g.get("dist"), "family": question_family(name)}
+        if rec.get("image_positions") is not None:
+            flat["image_positions"] = rec["image_positions"]
         if q["type"] == "choice":
             flat["option_keys"] = list(q["criteria"])
             flat["options"] = list(q["criteria"].values())

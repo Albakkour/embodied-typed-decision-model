@@ -100,3 +100,69 @@ def test_loader_flattens_and_excludes(tmp_path):
     names = sorted(r["question_name"] for r in splits["train"])
     assert names == ["next_action", "should_close_gripper"]
     assert stats["S2:excluded:S2/bridge/progress"] == 1
+
+
+def multi_image_record(positions=None):
+    q = {"answer": question("choice", "Frame 1Frame 2Which frame shows the door?",
+                            {"A": "frame 1", "B": "frame 2"})}
+    return make_record("ERQA/spatial_reasoning", "test", "erqa-1", ["erqa:img/a.jpg", "erqa:img/b.jpg"], {},
+                       q, {"answer": {"label": "B", "dist": None}}, image_positions=positions)
+
+
+def test_image_list_and_positions_validate():
+    validate(multi_image_record())
+    validate(multi_image_record([0, 7]))
+    with pytest.raises(ValueError):
+        multi_image_record([0])  # one offset per image
+    with pytest.raises(ValueError):
+        make_record("X/y", "test", "r", "a:img/a.jpg", {}, {"q": question("noul", "Is it?")},
+                    {"q": {"label": "yes", "dist": None}}, image_positions=[0])  # needs an image list
+
+
+def test_chat_messages_images_first_or_interleaved():
+    from src.training.prompting import chat_messages
+    plain = flatten(multi_image_record())[0]
+    content = chat_messages(plain, 2)[0]["content"]
+    assert [c["type"] for c in content] == ["image", "image", "text"]
+    assert content[2]["text"] == prompt_text(plain)
+    inline = flatten(multi_image_record([0, 7]))[0]
+    content = chat_messages(inline, 2)[0]["content"]
+    assert [c["type"] for c in content] == ["image", "text", "image", "text"]
+    assert content[1]["text"] == "Frame 1"
+    assert content[3]["text"].startswith("Frame 2Which frame shows the door?\nOptions:\nA. frame 1")
+    assert "".join(c.get("text", "") for c in content) == prompt_text(inline)
+    # Single image and text only: unchanged layout (what training used).
+    single = flatten(robot_example())[0]
+    assert [c["type"] for c in chat_messages(single, 1)[0]["content"]] == ["image", "text"]
+    assert [c["type"] for c in chat_messages(single, False)[0]["content"]] == ["text"]
+
+
+def test_loader_resolves_image_lists(tmp_path):
+    from src.training.data import load_splits
+    (tmp_path / "img").mkdir()
+    for name in ("a.jpg", "b.jpg"):
+        (tmp_path / "img" / name).write_bytes(b"x")
+    (tmp_path / "d.jsonl").write_text(json.dumps(multi_image_record([0, 7])) + "\n")
+    cfg = {"root": str(tmp_path), "image_roots": {"erqa": "."}, "streams": {"E": {"files": ["d.jsonl"]}}}
+    splits, _ = load_splits(cfg)
+    (rec,) = splits["test"]
+    assert [Path(p).name for p in rec["_image_paths"]] == ["a.jpg", "b.jpg"]
+    assert rec["_image_path"] == rec["_image_paths"][0] and rec["image_positions"] == [0, 7]
+
+
+def test_erqa_option_parser():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "convert_erqa", Path(__file__).resolve().parents[1] / "scripts" / "convert_erqa.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    stem, opts = mod.split_question("Where should the apple move? Choices: A. Arrow 1. B. Arrow 3. C. Arrow 2. "
+                                    "Please answer directly with only the letter of the correct option and nothing else.")
+    assert stem == "Where should the apple move?" and opts == {"A": "Arrow 1", "B": "Arrow 3", "C": "Arrow 2"}
+    _, opts = mod.split_question("Did it? Choices:  A. B. No. C. Yes. D. Please answer directly with only the "
+                                 "letter of the correct option and nothing else.")
+    assert opts == {"A": "(empty option A)", "B": "No", "C": "Yes", "D": "(empty option D)"}
+    stem, opts = mod.split_question("Where to move the cap? You have the following options. A: [638 481] "
+                                    "B: [643 397] Please answer directly with only the letter of the correct "
+                                    "option and nothing else.")
+    assert stem.endswith("following options.") and opts == {"A": "[638 481]", "B": "[643 397]"}
