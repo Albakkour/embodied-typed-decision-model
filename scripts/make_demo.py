@@ -22,6 +22,7 @@ twice merges folders, e.g. the own test and ERQA):
         --model "4B + LoRA=runs/qwen3.5-4b-lora_v2/best/eval" \
         --model "4B + LoRA=runs/qwen3.5-4b-lora_v2/best/eval_erqa" \
         --data-config configs/eval_erqa.yaml --out demo/index.html
+Closed-loop episodes rendered by scripts/render_s1arena_episode.py are added with --loop "label=<out>/episode.json".
 """
 import argparse
 import base64
@@ -228,7 +229,7 @@ details{margin:6px 0;font-size:13px;color:#4A5568}.q{white-space:pre-wrap}
 .bar{position:relative;height:16px;background:#ECEAE3;border-radius:4px;margin:2px 0;overflow:hidden}
 .bar span{position:absolute;left:0;top:0;bottom:0}.bar em{position:absolute;right:6px;top:-1px;font-size:12px;font-style:normal}
 .bar.top{outline:2px solid #14213D}
-#ep{display:flex;gap:24px;flex-wrap:wrap}#ep img{width:min(100%,420px);border-radius:10px}
+#ep,.ep2{display:flex;gap:24px;flex-wrap:wrap}#ep img,.ep2 img{width:min(100%,420px);border-radius:10px}
 .ctrl{display:flex;gap:10px;align-items:center;margin:12px 0}button{font:inherit;padding:8px 14px;border-radius:8px;
 border:1px solid #14213D;background:#FBFAF7;cursor:pointer}input[type=range]{width:min(100%,420px)}
 .strip{display:flex;gap:4px;flex-wrap:wrap;margin-top:10px}.strip b{font-size:12px;padding:2px 6px;border-radius:4px;cursor:pointer;
@@ -245,7 +246,7 @@ body.present .imgs.multi{grid-template-columns:repeat(2,167px)}body.present .img
 body.present .minor,body.present details{display:none}body.present .more{display:block;font-size:16px}
 body.present .oname{font-size:20px}body.present .src{font-size:16px}body.present .qv{font-size:19px}
 body.present .bar{height:24px}body.present .bar em{font-size:16px;top:1px}
-body.present #ep img{width:min(100%,640px)}body.present .strip b{font-size:16px;padding:4px 8px}
+body.present #ep img,body.present .ep2 img{width:min(100%,640px)}body.present .strip b{font-size:16px;padding:4px 8px}
 @media(max-width:600px){.card{flex-direction:column}.imgs img{width:100%}}
 </style></head><body>
 <header><button id="present" aria-pressed="false" title="Larger type, fewer options (key P)">Presentation mode</button><h1>__TITLE__</h1>
@@ -254,6 +255,7 @@ the outlined bar is the model’s answer. Examples are picked by a fixed rule, n
 <p class="legend">__LEGEND__</p></header>
 <section><h2>Single decisions</h2><div class="grid">__CARDS__</div></section>
 __EPISODE__
+__LOOPS__
 <script>
 {const E=__EPDATA__,L=__LABELS__,C=__COLORS__;
 if(E.length){let k=0,timer=null;const $=id=>document.getElementById(id);const strip=$("strip"),M=E[0].probs.length-1;
@@ -281,6 +283,28 @@ document.addEventListener("keydown",ev=>{if(ev.target.tagName!=="INPUT"&&(ev.key
 if(location.hash==="#present")present(true)}
 </script></body></html>"""
 
+LOOP = """<section class="loop"><h2>Closed loop: __LNAME__</h2><p class="note">__LNOTE__</p>
+<div class="ep2"><div><img class="lframe" alt="Meta-World frame after the current decision">
+<div class="ctrl"><button class="lprev">◀ Prev</button><button class="lplay">Play</button><button class="lnext">Next ▶</button></div>
+<div class="strip lstrip"></div></div>
+<div style="flex:1;min-width:280px"><p class="linfo"></p><p class="note">The model sees no image here: S1-Arena gives the gripper and object
+positions as numbers, and 14 options (1 or 5 cm along x, y or z, open, close). The frames are re-rendered from the cached
+seed and choices.</p></div></div>
+<script type="application/json" class="ldata">__LDATA__</script></section>"""
+
+LOOP_JS = """
+for(const sec of document.querySelectorAll("section.loop")){const D=JSON.parse(sec.querySelector(".ldata").textContent),S=D.decisions;
+let k=0,timer=null;const q=c=>sec.querySelector(c),strip=q(".lstrip");
+strip.innerHTML=S.map((d,i)=>`<b data-i="${i}">${i+1}</b>`).join("");
+function show(i){k=(i+S.length)%S.length;const d=S[k];q(".lframe").src=d.frame;
+q(".linfo").innerHTML=`Decision ${k+1} of ${S.length}: <b>${d.choice}</b> at ${Math.round(d.confidence*100)} % confidence<br><span class="src">${d.result}</span>`+
+(k===S.length-1?`<br><span class="decide ${D.success?"act":"ask"}">${D.success?"TASK DONE":"NOT DONE"}</span>`:"");
+for(const b of strip.children)b.classList.toggle("cur",+b.dataset.i===k)}
+strip.onclick=ev=>{const i=ev.target.dataset.i;if(i!==undefined)show(+i)};
+q(".lprev").onclick=()=>show(k-1);q(".lnext").onclick=()=>show(k+1);
+q(".lplay").onclick=()=>{if(timer){clearInterval(timer);timer=null;q(".lplay").textContent="Play"}else{timer=setInterval(()=>{if(k===S.length-1){clearInterval(timer);timer=null;q(".lplay").textContent="Play"}else show(k+1)},600);q(".lplay").textContent="Pause"}};show(0)}
+"""
+
 EPISODE = """<section id="episode"><h2>Episode: __EPNAME__</h2><p class="note">__EPTASK__</p><p class="note">__EPSCORE__</p>
 <div id="ep"><div><img id="frame" alt="camera frame of the current decision point">
 <div class="ctrl"><button id="prev">◀ Prev</button><button id="play">Play</button><button id="next">Next ▶</button></div>
@@ -289,6 +313,39 @@ EPISODE = """<section id="episode"><h2>Episode: __EPNAME__</h2><p class="note">_
 <div class="thr"><label for="thr">Act when confidence ≥ <b id="thrv"></b></label><input id="thr" type="range" min="0.3" max="0.99" step="0.01" value="0.6"></div>
 <div class="counts" id="counts"></div><div id="dist"></div>
 <p class="note">Strip: ✓ acts and is right, ✗ acts and is wrong, ? asks again (confidence below the threshold); all for the last model.</p></div></div></section>"""
+
+
+AXIS_WORDS = {"x+": "right", "x-": "left", "y+": "forward", "y-": "backward", "z+": "up", "z-": "down"}
+
+
+def loop_action(key):
+    """S1-Arena tabletop option id -> words, e.g. y+5cm -> forward 5 cm."""
+    if key[:2] in AXIS_WORDS and key.endswith("cm"):
+        return f"{AXIS_WORDS[key[:2]]} {key[2:-2]} cm"
+    return key.replace("_", " ")
+
+
+def loops_html(specs):
+    out = []
+    for spec in specs:
+        label, _, path = spec.partition("=")
+        if not path:
+            sys.exit(f"--loop needs label=episode.json, got {spec!r}")
+        with open(path) as f:
+            d = json.load(f)
+        task = d["env"].rsplit("/", 1)[-1].replace("_", " ")
+        note = (f"{html.escape(label)} on Meta-World {html.escape(task)}, seed {d['seed']}: "
+                f"{'task done' if d['success'] else 'task not done'} after {len(d['decisions'])} decisions. "
+                f"It succeeded in {d['successes_in_file']} of {d['episodes_in_file']} episodes; "
+                f"this one is {html.escape(d['rule'])}.")
+        data = json.dumps({"success": d["success"], "decisions": [
+            {"choice": html.escape(loop_action(x["choice"])), "confidence": x["confidence"], "frame": x["frame"],
+             "result": html.escape(x.get("result", ""))} for x in d["decisions"]]}).replace("</", "<\\/")
+        out.append(LOOP.replace("__LNAME__", html.escape(f"{label}, {task}")).replace("__LNOTE__", note)
+                   .replace("__LDATA__", data))
+    if not out:
+        return ""
+    return "".join(out) + "<script>" + LOOP_JS + "</script>"
 
 
 def main():
@@ -302,6 +359,8 @@ def main():
     parser.add_argument("--episode", default=None, help="episode id (default: the one with most decision points)")
     parser.add_argument("--episode-source", default="S2/bridge")
     parser.add_argument("--image-size", type=int, default=384)
+    parser.add_argument("--loop", action="append", default=[], metavar="LABEL=EPISODE_JSON",
+                        help="closed-loop episode from scripts/render_s1arena_episode.py, repeatable")
     parser.add_argument("--title", default="Typed decisions on embodied test data")
     parser.add_argument("--out", type=Path, default=Path("demo/index.html"))
     args = parser.parse_args()
@@ -338,7 +397,7 @@ def main():
     legend = "".join(f'<span><i style="background:{COLORS[m % len(COLORS)]}"></i>{html.escape(label)}</span>'
                      for m, label in enumerate(labels))
     page = (PAGE.replace("__TITLE__", html.escape(args.title)).replace("__LEGEND__", legend)
-            .replace("__CARDS__", cards).replace("__EPISODE__", ep_html)
+            .replace("__CARDS__", cards).replace("__EPISODE__", ep_html).replace("__LOOPS__", loops_html(args.loop))
             .replace("__EPDATA__", json.dumps(episode_data(steps, labels, preds, args.image_size)).replace("</", "<\\/"))
             .replace("__LABELS__", json.dumps([html.escape(x) for x in labels]).replace("</", "<\\/")).replace("__COLORS__", json.dumps(COLORS)))
     args.out.parent.mkdir(parents=True, exist_ok=True)
