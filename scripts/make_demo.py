@@ -7,6 +7,11 @@ Two views, both read from the predictions_test.jsonl files that scripts/evaluate
   * Episode: one test episode stepped through decision point by decision point, with each model's
     next_action distribution next to the action the robot executed.
 
+Presentation mode (button or key P): larger type, one card per row, and only the options that matter
+(the gold answer, each model's answer and the last model's top 3). The episode has a confidence
+threshold: the last model acts when its top probability reaches it and asks again otherwise, and the
+strip and counters show how often acting would have been right.
+
 Probabilities are calibrated with the temperatures in each folder's metrics.json. Options are not
 shuffled at evaluation, so logit i belongs to option i of the record.
 
@@ -139,8 +144,17 @@ def image_uri(path, size):
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+def kept_options(rec, preds, top=3):
+    """Option indices shown in presentation mode: gold, every model's answer, the last model's top `top`."""
+    keep = {gold_index(rec)} | {argmax(p[rec["id"]]) for p in preds}
+    last = preds[-1][rec["id"]]
+    keep |= set(sorted(range(len(last)), key=lambda i: -last[i])[:top])
+    return keep
+
+
 def bars(rec, labels, preds):
     g = gold_index(rec)
+    keep = kept_options(rec, preds)
     rows = []
     for i, (key, text) in enumerate(zip(rec["option_keys"], rec["options"])):
         name = html.escape(option_label(key, text))
@@ -151,8 +165,12 @@ def bars(rec, labels, preds):
             top = " top" if argmax(p[rec["id"]]) == i else ""
             cells.append(f'<div class="bar{top}" title="{html.escape(label)}"><span style="width:{pi * 100:.1f}%;'
                          f'background:{COLORS[m % len(COLORS)]}"></span><em>{pi * 100:.0f} %</em></div>')
-        rows.append(f'<div class="opt"><div class="oname" title="{html.escape(text)}">{name}{mark}</div>'
+        minor = "" if i in keep else " minor"
+        rows.append(f'<div class="opt{minor}"><div class="oname" title="{html.escape(text)}">{name}{mark}</div>'
                     f'{"".join(cells)}</div>')
+    hidden = len(rec["options"]) - len(keep)
+    if hidden:
+        rows.append(f'<p class="more">+{hidden} unlikely option{"s" if hidden > 1 else ""} hidden</p>')
     return "".join(rows)
 
 
@@ -186,7 +204,8 @@ def episode_data(steps, labels, preds, size):
         out.append({"img": image_uri(r["_image_paths"][0], size), "step": r.get("step"),
                     "gold": html.escape(option_label(r["answer"], r["options"][g])),
                     "options": [html.escape(option_label(k, t)) for k, t in zip(r["option_keys"], r["options"])],
-                    "goldIndex": g, "probs": [[round(x, 4) for x in p[r["id"]]] for p in preds]})
+                    "goldIndex": g, "probs": [[round(x, 4) for x in p[r["id"]]] for p in preds],
+                    "keep": sorted(kept_options(r, preds))})
     return out
 
 
@@ -214,9 +233,22 @@ details{margin:6px 0;font-size:13px;color:#4A5568}.q{white-space:pre-wrap}
 border:1px solid #14213D;background:#FBFAF7;cursor:pointer}input[type=range]{width:min(100%,420px)}
 .strip{display:flex;gap:4px;flex-wrap:wrap;margin-top:10px}.strip b{font-size:12px;padding:2px 6px;border-radius:4px;cursor:pointer;
 background:#ECEAE3}.strip b.cur{outline:2px solid #14213D}
+.more{display:none;font-size:13px;color:#4A5568}
+#present{float:right}.thr{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0 4px}
+.thr input{width:min(100%,260px)}.decide{display:inline-block;padding:4px 10px;border-radius:6px;font-weight:700;margin-left:8px}
+.decide.act{background:#1F7A4D;color:#fff}.decide.ask{background:#8A93A6;color:#fff}
+.strip b.ok{background:#CFE8DA}.strip b.bad{background:#F4D2C2}.strip b.ask{background:#ECEAE3;color:#8A93A6}
+.counts p{margin:2px 0}
+body.present{font-size:21px}body.present h1{font-size:44px}body.present h2{font-size:34px}
+body.present .grid{grid-template-columns:1fr}body.present .imgs img{width:340px}
+body.present .imgs.multi{grid-template-columns:repeat(2,167px)}body.present .imgs.multi img{width:167px}
+body.present .minor,body.present details{display:none}body.present .more{display:block;font-size:16px}
+body.present .oname{font-size:20px}body.present .src{font-size:16px}body.present .qv{font-size:19px}
+body.present .bar{height:24px}body.present .bar em{font-size:16px;top:1px}
+body.present #ep img{width:min(100%,640px)}body.present .strip b{font-size:16px;padding:4px 8px}
 @media(max-width:600px){.card{flex-direction:column}.imgs img{width:100%}}
 </style></head><body>
-<header><h1>__TITLE__</h1>
+<header><button id="present" aria-pressed="false" title="Larger type, fewer options (key P)">Presentation mode</button><h1>__TITLE__</h1>
 <p class="note">Test-split questions only (never trained on). Bars are each model’s calibrated probability per option;
 the outlined bar is the model’s answer. Examples are picked by a fixed rule, named on each card.</p>
 <p class="legend">__LEGEND__</p></header>
@@ -224,27 +256,39 @@ the outlined bar is the model’s answer. Examples are picked by a fixed rule, n
 __EPISODE__
 <script>
 {const E=__EPDATA__,L=__LABELS__,C=__COLORS__;
-if(E.length){let k=0,timer=null;const $=id=>document.getElementById(id);
-const strip=$("strip");strip.innerHTML=E.map((e,i)=>{const ok=e.probs[e.probs.length-1].indexOf(Math.max(...e.probs[e.probs.length-1]))===e.goldIndex;
-return `<b data-i="${i}">${i+1} ${ok?"✓":"✗"}</b>`}).join("");
+if(E.length){let k=0,timer=null;const $=id=>document.getElementById(id);const strip=$("strip"),M=E[0].probs.length-1;
+const top=p=>p.indexOf(Math.max(...p));let thr=+$("thr").value;
+function render(){strip.innerHTML=E.map((e,i)=>{const p=e.probs[M],ok=top(p)===e.goldIndex,act=Math.max(...p)>=thr;
+return `<b data-i="${i}" class="${act?(ok?"ok":"bad"):"ask"}">${i+1} ${act?(ok?"✓":"✗"):"?"}</b>`}).join("");
+$("thrv").textContent=Math.round(thr*100)+" %";
+$("counts").innerHTML=L.map((l,m)=>{let a=0,r=0;for(const e of E){const p=e.probs[m];if(Math.max(...p)>=thr){a++;if(top(p)===e.goldIndex)r++}}
+return `<p><b style="color:${C[m%C.length]}">${l}</b>: acts at ${a} of ${E.length} decision points, right at ${r} of ${a}; asks again at ${E.length-a}.</p>`}).join("");show(k)}
 strip.onclick=ev=>{const i=ev.target.dataset.i;if(i!==undefined)show(+i)};
-function show(i){k=(i+E.length)%E.length;const e=E[k];$("frame").src=e.img;$("slider").value=k;
-$("info").innerHTML=`Decision point ${k+1} of ${E.length} (robot step ${e.step}). Executed action: <b>${e.gold}</b>.`;
-$("dist").innerHTML=e.options.map((o,j)=>`<div class="opt"><div class="oname">${o}${j===e.goldIndex?' <b class="gold">✓ executed</b>':""}</div>`+
-e.probs.map((p,m)=>`<div class="bar${p.indexOf(Math.max(...p))===j?" top":""}" title="${L[m]}"><span style="width:${(p[j]*100).toFixed(1)}%;background:${C[m%C.length]}"></span><em>${Math.round(p[j]*100)} %</em></div>`).join("")+"</div>").join("");
+function show(i){k=(i+E.length)%E.length;const e=E[k];$("frame").src=e.img;$("slider").value=k;const p=e.probs[M],c=Math.max(...p),act=c>=thr;
+$("info").innerHTML=`Decision point ${k+1} of ${E.length} (robot step ${e.step}). Executed action: <b>${e.gold}</b>.<br>${L[M]}: ${e.options[top(p)]} at ${Math.round(c*100)} % <span class="decide ${act?"act":"ask"}">${act?"ACT":"ASK AGAIN"}</span>`;
+const hidden=e.options.length-e.keep.length;
+$("dist").innerHTML=e.options.map((o,j)=>`<div class="opt${e.keep.includes(j)?"":" minor"}"><div class="oname">${o}${j===e.goldIndex?' <b class="gold">✓ executed</b>':""}</div>`+
+e.probs.map((q,m)=>`<div class="bar${top(q)===j?" top":""}" title="${L[m]}"><span style="width:${(q[j]*100).toFixed(1)}%;background:${C[m%C.length]}"></span><em>${Math.round(q[j]*100)} %</em></div>`).join("")+"</div>").join("")+
+(hidden?`<p class="more">+${hidden} unlikely option${hidden>1?"s":""} hidden</p>`:"");
 for(const b of strip.children)b.classList.toggle("cur",+b.dataset.i===k)}
-$("slider").max=E.length-1;$("slider").oninput=ev=>show(+ev.target.value);
+$("slider").max=E.length-1;$("slider").oninput=ev=>show(+ev.target.value);$("thr").oninput=ev=>{thr=+ev.target.value;render()};
 $("prev").onclick=()=>show(k-1);$("next").onclick=()=>show(k+1);
 $("play").onclick=()=>{if(timer){clearInterval(timer);timer=null;$("play").textContent="Play"}else{timer=setInterval(()=>show(k+1),1200);$("play").textContent="Pause"}};
-document.addEventListener("keydown",ev=>{if(ev.key==="ArrowLeft")show(k-1);if(ev.key==="ArrowRight")show(k+1)});show(0)}}
+document.addEventListener("keydown",ev=>{if(ev.target.tagName==="INPUT")return;if(ev.key==="ArrowLeft")show(k-1);if(ev.key==="ArrowRight")show(k+1)});render()}
+const pb=document.getElementById("present");function present(on){document.body.classList.toggle("present",on);pb.setAttribute("aria-pressed",on);pb.textContent=on?"Normal view":"Presentation mode"}
+pb.onclick=()=>present(!document.body.classList.contains("present"));
+document.addEventListener("keydown",ev=>{if(ev.target.tagName!=="INPUT"&&(ev.key==="p"||ev.key==="P"))present(!document.body.classList.contains("present"))});
+if(location.hash==="#present")present(true)}
 </script></body></html>"""
 
 EPISODE = """<section id="episode"><h2>Episode: __EPNAME__</h2><p class="note">__EPTASK__</p><p class="note">__EPSCORE__</p>
 <div id="ep"><div><img id="frame" alt="camera frame of the current decision point">
 <div class="ctrl"><button id="prev">◀ Prev</button><button id="play">Play</button><button id="next">Next ▶</button></div>
 <input id="slider" type="range" min="0" value="0" aria-label="decision point"><div class="strip" id="strip"></div></div>
-<div style="flex:1;min-width:280px"><p id="info"></p><div id="dist"></div>
-<p class="note">✓ / ✗ in the strip: whether the last model’s answer matches the executed action.</p></div></div></section>"""
+<div style="flex:1;min-width:280px"><p id="info"></p>
+<div class="thr"><label for="thr">Act when confidence ≥ <b id="thrv"></b></label><input id="thr" type="range" min="0.3" max="0.99" step="0.01" value="0.6"></div>
+<div class="counts" id="counts"></div><div id="dist"></div>
+<p class="note">Strip: ✓ acts and is right, ✗ acts and is wrong, ? asks again (confidence below the threshold); all for the last model.</p></div></div></section>"""
 
 
 def main():
