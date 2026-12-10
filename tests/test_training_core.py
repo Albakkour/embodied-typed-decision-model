@@ -185,3 +185,29 @@ def test_collect_results_finds_scaled_eval_folders(tmp_path):
     assert [(f.name, s) for f, s in eval_folders(tmp_path, "eval_erqa")] == \
         [("eval_erqa", None), ("eval_erqa_s0.5", "0.5")]
     assert eval_folders(tmp_path / "missing", "eval") == [(tmp_path / "missing" / "eval", None)]
+
+
+def test_demo_selection_rule():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from make_demo import pick_episode, select_examples
+
+    def rec(i, step=None):
+        return {"id": f"r{i}/next_action", "source": "S2/bridge", "question_name": "next_action",
+                "option_keys": ["a", "b"], "options": ["A", "B"], "answer": "a",
+                "_image_paths": ["x.jpg"], "episode": "e1" if step is not None else None, "step": step}
+
+    recs = [rec(0), rec(1), rec(2), rec(3)]
+    base = {"r0/next_action": [0.2, 0.8], "r1/next_action": [0.9, 0.1],
+            "r2/next_action": [0.3, 0.7], "r3/next_action": [0.6, 0.4]}
+    lora = {"r0/next_action": [0.9, 0.1], "r1/next_action": [0.95, 0.05],
+            "r2/next_action": [0.1, 0.9], "r3/next_action": [0.4, 0.6]}
+    picks = select_examples(recs, [base, lora], per_source=2)
+    assert [(r["id"], tag) for r, tag in picks] == [("r0/next_action", "base wrong, LoRA right"),
+                                                     ("r2/next_action", "most confident mistake")]
+    picks = select_examples(recs, [lora], per_source=3)
+    assert [tag for _, tag in picks] == ["confident and right", "most confident mistake", "confident and right"]
+
+    steps = [rec(10, 6), rec(11, 0), rec(12, 3)]
+    preds = {r["id"]: [0.5, 0.5] for r in steps}
+    episode, ordered = pick_episode(steps, [preds], "S2/bridge")
+    assert episode == "e1" and [r["step"] for r in ordered] == [0, 3, 6]

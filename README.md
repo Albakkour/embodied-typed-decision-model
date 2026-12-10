@@ -112,6 +112,11 @@ metrics per question type at each checkpoint), `best/` (lowest mean validation N
 `<adapter>/eval/metrics.json` with test accuracy, NLL, Brier and ECE per source before and after
 temperature scaling.
 
+Visual demo from saved predictions (no GPU): `scripts/make_demo.py` writes one self-contained HTML page
+with a few test questions per source (image, question, each model's calibrated probability per option)
+and one Bridge test episode stepped through decision by decision. Copy the `predictions_test.jsonl` and
+`metrics.json` of each evaluation folder from the cluster first; usage in the script's docstring.
+
 Open points: stream weights are placeholders; S3 images must be extracted first (see the data workspace README) and
 records whose image is missing are skipped; the robot state is passed as plain numbers
 because its layout still differs per source (e.g. RT-1 stores a quaternion).
