@@ -284,12 +284,10 @@ if(location.hash==="#present")present(true)}
 </script></body></html>"""
 
 LOOP = """<section class="loop"><h2>Closed loop: __LNAME__</h2><p class="note">__LNOTE__</p>
-<div class="ep2"><div><img class="lframe" alt="Meta-World frame after the current decision">
+<div class="ep2"><div><img class="lframe" alt="simulator frame after the current decision">
 <div class="ctrl"><button class="lprev">◀ Prev</button><button class="lplay">Play</button><button class="lnext">Next ▶</button></div>
 <div class="strip lstrip"></div></div>
-<div style="flex:1;min-width:280px"><p class="linfo"></p><p class="note">The model sees no image here: S1-Arena gives the gripper and object
-positions as numbers, and 14 options (1 or 5 cm along x, y or z, open, close). The frames are re-rendered from the cached
-seed and choices.</p></div></div>
+<div style="flex:1;min-width:280px"><p class="linfo"></p><p class="note">__LSIDE__</p></div></div>
 <script type="application/json" class="ldata">__LDATA__</script></section>"""
 
 LOOP_JS = """
@@ -315,6 +313,13 @@ EPISODE = """<section id="episode"><h2>Episode: __EPNAME__</h2><p class="note">_
 <p class="note">Strip: ✓ acts and is right, ✗ acts and is wrong, ? asks again (confidence below the threshold); all for the last model.</p></div></div></section>"""
 
 
+ARENA_SIDE = """The model sees no image here: S1-Arena gives the gripper and object positions as numbers, and 14
+options (1 or 5 cm along x, y or z, open, close). The frames are re-rendered from the cached seed and choices."""
+LIBERO_SIDE = """The model drives the robot by itself: every 0.6 s it gets the camera image, the instruction, the gripper
+state and the robot state, picks one of 7 primitives (move left/right/forward/backward/up/down, open or close the
+gripper) and the simulator (MuJoCo) executes it for 12 steps. Same question as in training; no planner, no script."""
+
+
 AXIS_WORDS = {"x+": "right", "x-": "left", "y+": "forward", "y-": "backward", "z+": "up", "z-": "down"}
 
 
@@ -334,14 +339,20 @@ def loops_html(specs):
         with open(path) as f:
             d = json.load(f)
         task = d["env"].rsplit("/", 1)[-1].replace("_", " ")
-        note = (f"{html.escape(label)} on Meta-World {html.escape(task)}, seed {d['seed']}: "
-                f"{'task done' if d['success'] else 'task not done'} after {len(d['decisions'])} decisions. "
-                f"It succeeded in {d['successes_in_file']} of {d['episodes_in_file']} episodes; "
-                f"this one is {html.escape(d['rule'])}.")
+        libero = d["env"].startswith("libero/")
+        bench = "LIBERO" if libero else "Meta-World"
+        start = "initial state" if libero else "seed"
+        note = (f"{html.escape(label)} on {bench} {html.escape(task)}, {start} {d['seed']}: "
+                f"{'task done' if d['success'] else 'task not done'} after {len(d['decisions'])} decisions.")
+        if "episodes_in_file" in d:
+            note += f" It succeeded in {d['successes_in_file']} of {d['episodes_in_file']} episodes"
+            note += f"; this one is {html.escape(d['rule'])}." if d.get("rule") else "."
+        side = LIBERO_SIDE if libero else ARENA_SIDE
         data = json.dumps({"success": d["success"], "decisions": [
             {"choice": html.escape(loop_action(x["choice"])), "confidence": x["confidence"], "frame": x["frame"],
              "result": html.escape(x.get("result", ""))} for x in d["decisions"]]}).replace("</", "<\\/")
         out.append(LOOP.replace("__LNAME__", html.escape(f"{label}, {task}")).replace("__LNOTE__", note)
+                   .replace("__LSIDE__", side)
                    .replace("__LDATA__", data))
     if not out:
         return ""
