@@ -6,7 +6,8 @@
 # Environment: EPISODES (initial states per task, default 10), TASKS ("0 1 2", default all 10),
 # MAX_DECISIONS (default 40), VIDEOS (episodes per task saved as video, default 2), BASE=0 skips the base model,
 # RULE ("no_undo", "no_undo,break_cycle"), SAMPLE=1 (sample instead of argmax), TAG (output subfolder of the
-# LoRA run; default lora[_rules][_sample]), ADAPTER (default <output_dir>/best).
+# LoRA run; default lora[_rules][_sample]), ADAPTER (default <output_dir>/best),
+# VARIANTS (space-separated, runs each in turn: none, sample, no_undo, no_undo,break_cycle).
 # Results: <output_dir>/libero_loop/{base,lora}/ (episodes.jsonl, summary.json, videos/, demo/).
 #SBATCH --job-name=edan70-libero
 #SBATCH --account=lu2026-7-162
@@ -30,8 +31,21 @@ ARGS=(--out "$OUT/libero_loop" --episodes "${EPISODES:-10}" --max-decisions "${M
 [ "${SAMPLE:-0}" != 0 ] && ARGS+=(--sample)
 [ -n "${TAG:-}" ] && ARGS+=(--tag "$TAG")
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
-echo "== LoRA ($(date))"
-"$PY" scripts/libero_loop.py "$CONFIG" --adapter "${ADAPTER:-$OUT/best}" "${ARGS[@]}"
+if [ -n "${VARIANTS:-}" ]; then
+    # Several LoRA variants in one job, one after the other: "none" (the model alone), "sample", or a RULE value.
+    for v in $VARIANTS; do
+        echo "== LoRA variant $v ($(date))"
+        case "$v" in
+            none)   V=() ;;
+            sample) V=(--sample) ;;
+            *)      V=(--rule "$v") ;;
+        esac
+        "$PY" scripts/libero_loop.py "$CONFIG" --adapter "${ADAPTER:-$OUT/best}" "${ARGS[@]}" "${V[@]}"
+    done
+else
+    echo "== LoRA ($(date))"
+    "$PY" scripts/libero_loop.py "$CONFIG" --adapter "${ADAPTER:-$OUT/best}" "${ARGS[@]}"
+fi
 if [ "${BASE:-1}" != 0 ]; then
     echo "== base ($(date))"
     "$PY" scripts/libero_loop.py "$CONFIG" "${ARGS[@]}"
