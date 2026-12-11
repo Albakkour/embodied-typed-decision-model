@@ -6,7 +6,8 @@
 #   DATA_ROOT=... sbatch jobs/train_full.sh configs/train_qwen3.5-4b_v2.yaml
 # Extra arguments are passed to train.py and evaluate.py as overrides, e.g. --set train.max_steps=2000.
 # Environment: DATA_ROOT (default: data.root of the config), BASELINE=1 also evaluates the base
-# model without LoRA, SKIP_PREFLIGHT=1, EVAL_MAX=<n> evaluates only n questions per split (quick check).
+# model without LoRA, SKIP_PREFLIGHT=1, EVAL_MAX=<n> evaluates only n questions per split (quick check),
+# EVAL_ADAPTERS (default "best final") picks the adapters evaluated after training.
 #SBATCH --job-name=edan70-train
 #SBATCH --gpus=1
 #SBATCH --cpus-per-task=8
@@ -47,7 +48,7 @@ if [ $STATUS -eq 3 ]; then
 fi
 [ $STATUS -eq 0 ] || { echo "training failed with status $STATUS"; exit $STATUS; }
 
-for adapter in best final; do
+for adapter in ${EVAL_ADAPTERS:-best final}; do
     [ -e "$OUT/$adapter/eval/metrics.json" ] && continue
     "$PY" scripts/evaluate.py "$CONFIG" "${OVR[@]}" ${EVAL_MAX:+--max-records $EVAL_MAX} --adapter "$OUT/$adapter" 2>&1 | tee "$OUT/eval_$adapter.log"
 done
