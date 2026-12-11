@@ -13,6 +13,9 @@ By default the run resumes from the latest complete checkpoint in <output_dir>,
 so a job that hit its time limit can simply be started again. SIGTERM and
 SIGUSR1 (sent by SLURM before the time limit) save a checkpoint and exit with
 code 3.
+
+A config with `init_adapter: <adapter folder>` starts from that adapter's weights (fresh optimizer and
+step counter), for short continued fine-tuning on a new mixture.
 """
 import argparse
 import json
@@ -118,7 +121,15 @@ def main():
     collator = DecisionCollator(processor, label_token_ids(processor.tokenizer),
                                 include_state=cfg["data"].get("include_state", True),
                                 max_length=cfg["data"].get("max_length"))
-    model = load_model(cfg["model"], cfg["lora"], adapter_path=str(resume) if resume else None).to(device)
+    # init_adapter (config key): start a new run from a trained adapter's weights, with a fresh optimizer,
+    # schedule and step counter (continued fine-tuning); a checkpoint of this run still takes precedence.
+    init = cfg.get("init_adapter")
+    if init and resume is None and not (Path(init) / "adapter_config.json").exists():
+        sys.exit(f"init_adapter {init} has no adapter_config.json")
+    start_from = str(resume) if resume else init
+    if init and resume is None:
+        print(f"initialising LoRA weights from {init}", flush=True)
+    model = load_model(cfg["model"], cfg["lora"], adapter_path=start_from).to(device)
     # Trainable (LoRA) weights in fp32; the frozen backbone stays in its dtype.
     for p in model.parameters():
         if p.requires_grad:
