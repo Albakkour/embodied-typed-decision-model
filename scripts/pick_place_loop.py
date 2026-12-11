@@ -11,6 +11,8 @@ protocol puts them (record `image_positions`, as for ERQA).
           the card reports 0 of 10 for JEV-27B-VL.
 
 --oracle answers from the simulator state instead of a model, to check the harness (should solve ~all scenes).
+--replay <episodes.jsonl> answers with the probabilities saved there, in order: the simulation is deterministic, so
+this re-renders a saved episode (e.g. as video) without the model or a GPU.
 
 Writes <out>/<tag>_<protocol>/episodes.jsonl (one line per seed, every decision's probabilities), summary.json
 and, with --video-episodes, videos/seed<NN>.mp4 (needs imageio). Seeds already in episodes.jsonl are skipped.
@@ -135,6 +137,26 @@ def oracle(images, question, options, env=None):
     return p, 0.0
 
 
+class Replay:
+    """Answers each question with the next saved probabilities of one episode (servo or direct)."""
+
+    def __init__(self, path):
+        self.rows = {json.loads(line)["seed"]: json.loads(line) for line in open(path)}
+        self.queue = []
+
+    def start(self, seed):
+        steps = self.rows[seed]["steps"]
+        if self.rows[seed]["protocol"] == "servo":
+            self.queue = [p for s in steps for p in (s["p_left_right"], s["p_above_below"])]
+        else:
+            self.queue = [s["probs"] for s in steps]
+
+    def __call__(self, images, question, options, env=None):
+        if not self.queue:
+            raise RuntimeError("replay ran out of saved answers: the episode diverged")
+        return self.queue.pop(0), 0.0
+
+
 def compose(front, top, caption):
     from PIL import Image, ImageDraw
 
@@ -178,6 +200,7 @@ def main():
     ap.add_argument("config")
     ap.add_argument("--adapter", default=None)
     ap.add_argument("--oracle", action="store_true", help="answer from the simulator state (harness check)")
+    ap.add_argument("--replay", default=None, help="episodes.jsonl whose saved answers are replayed")
     ap.add_argument("--protocol", choices=["servo", "direct"], default="servo")
     ap.add_argument("--seeds", type=int, nargs="+", default=list(range(1, 21)),
                     help="scene seeds (default 1..20, the card's protocol)")
@@ -193,7 +216,7 @@ def main():
 
     with open(args.config) as f:
         output_dir = Path(yaml.safe_load(f)["output_dir"])
-    tag = args.tag or ("oracle" if args.oracle else ("lora" if args.adapter else "base"))
+    tag = args.tag or ("oracle" if args.oracle else ("replay" if args.replay else ("lora" if args.adapter else "base")))
     if args.both_orders:
         tag += "_both"
     out = Path(args.out or output_dir / "pick_place") / f"{tag}_{args.protocol}"
@@ -201,6 +224,8 @@ def main():
 
     if args.oracle:
         ask = oracle
+    elif args.replay:
+        ask = Replay(args.replay)
     else:
         temps = args.temperatures or str((Path(args.adapter) if args.adapter else output_dir) / "eval" / "temperatures.json")
         ask = Decider(args.config, args.adapter, temps, args.both_orders)
@@ -214,6 +239,8 @@ def main():
         if seed in done:
             continue
         frames = [] if i < args.video_episodes else None
+        if args.replay:
+            ask.start(seed)
         t0 = time.time()
         row = run_episode(seed, ask, frames)
         row["seconds"] = round(time.time() - t0, 1)
