@@ -13,7 +13,8 @@ MUJOCO=$(env -u PYTHONPATH "$PY" -c "import mujoco; print(mujoco.__version__)" 2
 uv pip install --python "$PY" "numpy==$NUMPY" "mujoco==$MUJOCO" "robosuite==1.4.1" "bddl==1.0.1" future easydict \
     "gym==0.25.2" imageio imageio-ffmpeg
 uv pip install --python "$PY" --no-deps -e "$LIBERO"
-MUJOCO_GL=egl env -u PYTHONPATH "$PY" - <<'PYEOF'
+MUJOCO_GL=egl env -u PYTHONPATH PYTHONPATH="$LIBERO" "$PY" - <<'PYEOF'
 import numpy, mujoco, robosuite
-print("numpy", numpy.__version__, "mujoco", mujoco.__version__, "robosuite", robosuite.__version__)
+import libero.libero.envs  # noqa: F401  (the loop puts the clone on sys.path the same way)
+print("numpy", numpy.__version__, "mujoco", mujoco.__version__, "robosuite", robosuite.__version__, "libero OK")
 PYEOF

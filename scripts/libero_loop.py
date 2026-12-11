@@ -47,7 +47,12 @@ SOURCE = "S1/libero"  # the training source whose prompt settings (hidden fields
 
 
 def libero_setup(libero_root):
-    """Point LIBERO at its bundled files without its interactive first-run question."""
+    """Make the LIBERO clone importable and point it at its bundled files without its interactive
+    first-run question. The repository's top-level `libero` has no __init__.py (namespace package), which
+    an editable install does not expose, so the clone is put on sys.path directly."""
+    root = str(Path(libero_root).resolve())
+    if root not in sys.path:
+        sys.path.insert(0, root)
     cfg_dir = Path(os.environ.setdefault("LIBERO_CONFIG_PATH", str(Path.home() / ".libero")))
     cfg_file = cfg_dir / "config.yaml"
     if not cfg_file.exists():
