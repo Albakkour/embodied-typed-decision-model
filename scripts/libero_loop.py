@@ -10,6 +10,13 @@ decision budget runs out. No history, no replanning, no image other than the cur
 The training data are LIBERO-Spatial demonstrations, so the default suite is libero_spatial: the same
 10 tasks, started from LIBERO's own initial states (which the demonstrations do not use).
 
+Optional control rules (--rule, --sample) are reported apart as "model + rule": they only use what the
+loop itself knows (the model's probabilities and the actions it already executed), never simulator state.
+  no_undo      the top option is skipped if it reverses the previous move (up right after down, ...)
+  break_cycle  if the last four executed actions alternate A B A B, both A and B are skipped now
+  --sample     draw the action from the model's (calibrated) probabilities instead of taking the argmax
+Every decision keeps the model's own argmax (model_choice) next to the executed action (choice).
+
 Writes <out>/<tag>/:
   episodes.jsonl   one line per episode: success, decisions, and per decision every option's probability
   summary.json     success per task and overall, chosen-action shares
@@ -148,6 +155,37 @@ def jpeg(frame, width):
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+OPPOSITE = {"move_up": "move_down", "move_down": "move_up", "move_left": "move_right",
+            "move_right": "move_left", "move_forward": "move_backward", "move_backward": "move_forward"}
+RULES = ("no_undo", "break_cycle")
+
+
+def apply_rules(keys, probs, executed, rules, rng=None):
+    """Executed option index and the rule that changed it (None if the model's own pick stands).
+
+    keys/probs: the options and the model's probabilities; executed: earlier executed option keys.
+    With rng the model's pick is sampled from probs, otherwise it is the argmax.
+    """
+    order = list(np.argsort(probs)[::-1])
+    pick = int(rng.choice(len(probs), p=np.asarray(probs) / np.sum(probs))) if rng is not None else int(order[0])
+    banned, why = set(), {}
+    if "no_undo" in rules and executed and executed[-1] in OPPOSITE:
+        banned.add(OPPOSITE[executed[-1]])
+        why[OPPOSITE[executed[-1]]] = "no_undo"
+    if "break_cycle" in rules and len(executed) >= 4:
+        a, b, c, d = executed[-4:]
+        if a == c and b == d and a != b:
+            for k in (a, b):
+                banned.add(k)
+                why.setdefault(k, "break_cycle")
+    if keys[pick] not in banned:
+        return pick, None
+    for k in order:
+        if keys[k] not in banned:
+            return int(k), why[keys[pick]]
+    return pick, None
+
+
 def describe_move(prim, delta):
     """What a primitive did, for the episode log (moves are measured along their own direction)."""
     if prim in MOVE:
@@ -156,7 +194,7 @@ def describe_move(prim, delta):
     return f"{prim} gripper"
 
 
-def run_episode(env, init_state, instruction, decider, args, record_video):
+def run_episode(env, init_state, instruction, decider, args, record_video, rng=None):
     """Play one episode; returns (row, frames, demo decisions)."""
     env.reset()
     obs = env.set_init_state(init_state)
@@ -180,7 +218,8 @@ def run_episode(env, init_state, instruction, decider, args, record_video):
         t0 = time.perf_counter()
         probs = decider.probs(rec, image)
         latency = (time.perf_counter() - t0) * 1000
-        k = int(np.argmax(probs))
+        model_k = int(np.argmax(probs))
+        k, rule = apply_rules(rec["option_keys"], probs, [t["choice"] for t in trace], args.rules, rng)
         key = rec["option_keys"][k]
         prim = ID_TO_PRIMITIVE[key]
         action = libero_action(prim, gripper_cmd, args.magnitude)
@@ -197,8 +236,11 @@ def run_episode(env, init_state, instruction, decider, args, record_video):
                 break
         delta = np.array(obs["robot0_eef_pos"], float) - before
         result = describe_move(prim, delta) + (" -> task done" if success else "")
+        if rule:
+            result = f"[{rule}: model chose {rec['option_keys'][model_k].replace('_', ' ')}] " + result
         trace.append({"options": dict(zip(rec["option_keys"], [round(p, 4) for p in probs])), "choice": key,
-                      "p": round(probs[k], 4), "gripper": rec["state_fields"].get("gripper"),
+                      "p": round(probs[k], 4), "model_choice": rec["option_keys"][model_k],
+                      "rule": rule, "sampled": rng is not None, "gripper": rec["state_fields"].get("gripper"),
                       "delta_m": [round(float(x), 4) for x in delta], "latency_ms": round(latency, 1)})
         if record_video:
             frames.append(shot(obs))
@@ -225,13 +267,15 @@ def summarize(rows, task_names):
         by_task[r["task_id"]].append(r["success"])
         choices.update(t["choice"] for t in r["trace"])
     total = sum(choices.values()) or 1
+    overrides = collections.Counter(t.get("rule") for r in rows for t in r["trace"] if t.get("rule"))
     tasks = {str(t): {"task": task_names.get(t, ""), "episodes": len(v), "successes": int(sum(v)),
                       "success_rate": round(sum(v) / len(v), 3)} for t, v in sorted(by_task.items())}
     n = sum(len(v) for v in by_task.values())
     return {"episodes": n, "successes": int(sum(sum(v) for v in by_task.values())),
             "success_rate": round(sum(sum(v) for v in by_task.values()) / max(n, 1), 3),
             "mean_decisions": round(float(np.mean([r["decisions"] for r in rows])), 1) if rows else None,
-            "tasks": tasks, "choice_share": {k: round(v / total, 3) for k, v in choices.most_common()}}
+            "tasks": tasks, "rule_overrides": dict(overrides),
+            "rule_override_share": round(sum(overrides.values()) / total, 3), "choice_share": {k: round(v / total, 3) for k, v in choices.most_common()}}
 
 
 def main():
@@ -243,6 +287,9 @@ def main():
     ap.add_argument("--tag", default=None, help="output subfolder (default: lora or base)")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--libero-root", default=str(ROOT.parent / "external" / "LIBERO"))
+    ap.add_argument("--rule", default="", help=f"comma-separated control rules: {', '.join(RULES)} (default none)")
+    ap.add_argument("--sample", action="store_true", help="sample the action from the model's probabilities")
+    ap.add_argument("--sample-seed", type=int, default=0)
     ap.add_argument("--suite", default="libero_spatial")
     ap.add_argument("--tasks", type=int, nargs="*", default=None, help="task ids (default: all)")
     ap.add_argument("--episodes", type=int, default=5, help="initial states per task (ids 0..n-1)")
@@ -257,6 +304,9 @@ def main():
     ap.add_argument("--fps", type=int, default=20)
     ap.add_argument("--json-width", type=int, default=384)
     args = ap.parse_args()
+    args.rules = [r for r in args.rule.split(",") if r]
+    if set(args.rules) - set(RULES):
+        ap.error(f"unknown rule(s) {sorted(set(args.rules) - set(RULES))}; choose from {RULES}")
 
     import yaml
 
@@ -268,7 +318,7 @@ def main():
     with open(args.config) as f:
         output_dir = Path(yaml.safe_load(f)["output_dir"])
     temps = args.temperatures or str((Path(args.adapter) if args.adapter else output_dir) / "eval" / "temperatures.json")
-    tag = args.tag or ("lora" if args.adapter else "base")
+    tag = args.tag or "_".join(["lora" if args.adapter else "base", *args.rules] + (["sample"] if args.sample else []))
     out = args.out / tag
     out.mkdir(parents=True, exist_ok=True)
     done_keys, rows = set(), []
@@ -284,7 +334,8 @@ def main():
     decider = Decider(args.config, args.adapter, temps)
     print(f"model {decider.model_cfg['name']} adapter {args.adapter} T(choice)={decider.temperature:.3g}; "
           f"{args.suite} tasks {task_ids}, {args.episodes} episodes each, budget {args.max_decisions} decisions; "
-          f"hidden state fields {sorted(decider.hidden)}", flush=True)
+          f"hidden state fields {sorted(decider.hidden)}; rules {args.rules or 'none'}"
+          f"{f', sampling (seed {args.sample_seed})' if args.sample else ', argmax'}", flush=True)
     names = {}
     with ep_file.open("a") as log:
         for tid in task_ids:
@@ -302,8 +353,9 @@ def main():
                     continue
                 t0 = time.time()
                 video = i < args.video_episodes
-                row, frames, demo = run_episode(env, inits[i], task.language, decider, args, video)
-                row = {"suite": args.suite, "task_id": tid, "task": task.language, "init_id": i, "tag": tag,
+                rng = np.random.default_rng([args.sample_seed, tid, i]) if args.sample else None
+                row, frames, demo = run_episode(env, inits[i], task.language, decider, args, video, rng)
+                row = {"suite": args.suite, "task_id": tid, "task": task.language, "init_id": i, "tag": tag, "rules": args.rules, "sample": args.sample,
                        "adapter": args.adapter, "wall_s": round(time.time() - t0, 1), **row}
                 log.write(json.dumps(row) + "\n")
                 log.flush()
@@ -314,7 +366,8 @@ def main():
                     (out / "demo").mkdir(exist_ok=True)
                     with open(out / "demo" / f"{name}.json", "w") as f:
                         json.dump({"env": f"libero/{args.suite}/{task.language}", "model": tag, "seed": i,
-                                   "rule": f"initial state {i}", "episodes_in_file": None, "successes_in_file": None,
+                                   "rule": f"initial state {i}" + (f", control rules {'+'.join(args.rules)}" if args.rules else "")
+                                   + (", sampled" if args.sample else ""), "episodes_in_file": None, "successes_in_file": None,
                                    "success": row["success"], "env_steps": row["env_steps"],
                                    "video": f"../videos/{name}.mp4", "decisions": demo}, f)
                 share = collections.Counter(t["choice"] for t in row["trace"]).most_common(2)
@@ -324,7 +377,7 @@ def main():
     for r in rows:
         names.setdefault(r["task_id"], r["task"])
     summary = summarize(rows, names)
-    summary.update(tag=tag, adapter=args.adapter, suite=args.suite, max_decisions=args.max_decisions,
+    summary.update(tag=tag, adapter=args.adapter, rules=args.rules, sample=args.sample, suite=args.suite, max_decisions=args.max_decisions,
                    magnitude=args.magnitude, steps_per_decision=args.steps_per_decision)
     with open(out / "summary.json", "w") as f:
         json.dump(summary, f, indent=1)

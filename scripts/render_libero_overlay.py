@@ -83,6 +83,13 @@ def panel(row, d, frame_h, width, note):
     y += 8
     dr.text((x, y), f"Chosen: {LABELS.get(t['choice'], t['choice'])}  (p = {t['p']:.2f})", fill=PICK, font=f_bold)
     y += 24
+    if t.get("rule"):  # a control rule of libero_loop.py --rule replaced the model's own pick
+        mc = t.get("model_choice", "")
+        dr.text((x, y), f"rule {t['rule']}: model's pick {LABELS.get(mc, mc)} skipped", fill=BAD, font=f_small)
+        y += 20
+    elif t.get("sampled"):
+        dr.text((x, y), "sampled from the probabilities", fill=DIM, font=f_small)
+        y += 20
     dr.text((x, y), moved_text(t["choice"], t["delta_m"]), fill=DIM, font=f_small)
     y += 20
     dr.text((x, y), f"model latency {t['latency_ms']:.0f} ms", fill=DIM, font=f_small)
