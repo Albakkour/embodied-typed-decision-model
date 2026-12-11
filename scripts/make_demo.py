@@ -31,6 +31,7 @@ import html
 import io
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -330,6 +331,28 @@ def loop_action(key):
     return key.replace("_", " ")
 
 
+VIDEO = """<section class="loop"><h2>__VNAME__</h2><p class="note">__VNOTE__</p>
+<video src="__VSRC__" controls muted playsinline preload="metadata" style="width:100%;max-width:960px;border-radius:6px"></video>
+</section>"""
+
+
+def videos_html(specs, out_dir):
+    """Videos (e.g. from scripts/render_libero_overlay.py) copied next to the page and shown with a caption."""
+    out = []
+    for spec in specs:
+        label, _, rest = spec.partition("=")
+        path, _, caption = rest.partition("|")
+        if not path:
+            sys.exit(f"--video needs label=video.mp4[|caption], got {spec!r}")
+        src = Path(path)
+        dest = out_dir / "videos" / f"{len(out):02d}_{src.name}"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+        out.append(VIDEO.replace("__VNAME__", html.escape(label)).replace("__VNOTE__", html.escape(caption))
+                   .replace("__VSRC__", html.escape(dest.relative_to(out_dir).as_posix())))
+    return "".join(out)
+
+
 def loops_html(specs):
     out = []
     for spec in specs:
@@ -371,7 +394,9 @@ def main():
     parser.add_argument("--episode-source", default="S2/bridge")
     parser.add_argument("--image-size", type=int, default=384)
     parser.add_argument("--loop", action="append", default=[], metavar="LABEL=EPISODE_JSON",
-                        help="closed-loop episode from scripts/render_s1arena_episode.py, repeatable")
+                        help="closed-loop episode from scripts/render_s1arena_episode.py or libero_loop.py, repeatable")
+    parser.add_argument("--video", action="append", default=[], metavar="LABEL=VIDEO.mp4[|CAPTION]",
+                        help="video shown before the closed-loop episodes (copied to <out dir>/videos/), repeatable")
     parser.add_argument("--title", default="Typed decisions on embodied test data")
     parser.add_argument("--out", type=Path, default=Path("demo/index.html"))
     args = parser.parse_args()
@@ -408,7 +433,7 @@ def main():
     legend = "".join(f'<span><i style="background:{COLORS[m % len(COLORS)]}"></i>{html.escape(label)}</span>'
                      for m, label in enumerate(labels))
     page = (PAGE.replace("__TITLE__", html.escape(args.title)).replace("__LEGEND__", legend)
-            .replace("__CARDS__", cards).replace("__EPISODE__", ep_html).replace("__LOOPS__", loops_html(args.loop))
+            .replace("__CARDS__", cards).replace("__EPISODE__", ep_html).replace("__LOOPS__", videos_html(args.video, args.out.parent) + loops_html(args.loop))
             .replace("__EPDATA__", json.dumps(episode_data(steps, labels, preds, args.image_size)).replace("</", "<\\/"))
             .replace("__LABELS__", json.dumps([html.escape(x) for x in labels]).replace("</", "<\\/")).replace("__COLORS__", json.dumps(COLORS)))
     args.out.parent.mkdir(parents=True, exist_ok=True)
