@@ -367,7 +367,14 @@ def loops_html(specs):
         start = "initial state" if libero else "seed"
         note = (f"{html.escape(label)} on {bench} {html.escape(task)}, {start} {d['seed']}: "
                 f"{'task done' if d['success'] else 'task not done'} after {len(d['decisions'])} decisions.")
-        if "episodes_in_file" in d:
+        if d.get("episodes_in_file") is None:
+            # libero_loop.py leaves the counts empty; take them from <tag>/summary.json next to demo/
+            summary = Path(path).resolve().parent.parent / "summary.json"
+            if summary.exists():
+                with open(summary) as f:
+                    s = json.load(f)
+                d["episodes_in_file"], d["successes_in_file"] = s.get("episodes"), s.get("successes")
+        if d.get("episodes_in_file") is not None:
             note += f" It succeeded in {d['successes_in_file']} of {d['episodes_in_file']} episodes"
             note += f"; this one is {html.escape(d['rule'])}." if d.get("rule") else "."
         side = LIBERO_SIDE if libero else ARENA_SIDE
