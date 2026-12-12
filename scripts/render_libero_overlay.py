@@ -58,13 +58,17 @@ def moved_text(choice, delta):
     return "gripper command sent"
 
 
-def panel(row, d, frame_h, width, note):
-    """Right-hand panel for decision d of the episode."""
+def panel(row, d, frame_h, width, note, heading=None):
+    """Right-hand panel for decision d of the episode. A trace entry with a "reason" (the scripted oracle of
+    scripts/render_libero_compare.py) shows it in place of the probability and the model latency."""
     t = row["trace"][d]
     img = Image.new("RGB", (width, frame_h), BG)
     dr = ImageDraw.Draw(img)
     f_title, f_txt, f_small, f_bold = font(17, True), font(16), font(14), font(16, True)
     x, y = 18, 14
+    if heading:
+        dr.text((x, y), heading, fill=PICK, font=f_bold)
+        y += 26
     for line in wrap(dr, row["task"].capitalize(), f_title, width - 2 * x)[:3]:
         dr.text((x, y), line, fill=FG, font=f_title)
         y += 22
@@ -78,12 +82,18 @@ def panel(row, d, frame_h, width, note):
         dr.text((x, y), LABELS.get(key, key), fill=PICK if chosen else FG, font=f_bold if chosen else f_txt)
         dr.rectangle([bar_x, y + 3, bar_x + bar_w, y + 17], fill=(40, 43, 50))
         dr.rectangle([bar_x, y + 3, bar_x + max(2, int(bar_w * p)), y + 17], fill=PICK if chosen else BAR)
-        dr.text((bar_x + bar_w + 8, y), f"{p * 100:4.0f}%", fill=PICK if chosen else DIM, font=f_small)
+        if "reason" not in t:  # the oracle has no probabilities, only its pick
+            dr.text((bar_x + bar_w + 8, y), f"{p * 100:4.0f}%", fill=PICK if chosen else DIM, font=f_small)
         y += 30
     y += 8
-    dr.text((x, y), f"Chosen: {LABELS.get(t['choice'], t['choice'])}  (p = {t['p']:.2f})", fill=PICK, font=f_bold)
+    chosen = LABELS.get(t["choice"], t["choice"])
+    dr.text((x, y), f"Chosen: {chosen}" + ("" if "reason" in t else f"  (p = {t['p']:.2f})"), fill=PICK, font=f_bold)
     y += 24
-    if t.get("rule"):  # a control rule of libero_loop.py --rule replaced the model's own pick
+    if "reason" in t:
+        for line in wrap(dr, t["reason"], f_small, width - 2 * x)[:3]:
+            dr.text((x, y), line, fill=FG, font=f_small)
+            y += 20
+    elif t.get("rule"):  # a control rule of libero_loop.py --rule replaced the model's own pick
         mc = t.get("model_choice", "")
         dr.text((x, y), f"rule {t['rule']}: model's pick {LABELS.get(mc, mc)} skipped", fill=BAD, font=f_small)
         y += 20
@@ -92,7 +102,8 @@ def panel(row, d, frame_h, width, note):
         y += 20
     dr.text((x, y), moved_text(t["choice"], t["delta_m"]), fill=DIM, font=f_small)
     y += 20
-    dr.text((x, y), f"model latency {t['latency_ms']:.0f} ms", fill=DIM, font=f_small)
+    if "latency_ms" in t:
+        dr.text((x, y), f"model latency {t['latency_ms']:.0f} ms", fill=DIM, font=f_small)
     last = d == len(row["trace"]) - 1
     if note:
         y = frame_h - 64
