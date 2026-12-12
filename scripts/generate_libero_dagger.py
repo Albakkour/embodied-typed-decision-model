@@ -31,6 +31,8 @@ Usage:
         --out ../out/v2/s1/libero_oracle --shard 0/8   (... 7/8, then cat the shards)
     MUJOCO_GL=egl .venv-train/bin/python scripts/generate_libero_dagger.py --driver model --beta 0.3 \
         --config configs/train_qwen3.5-4b_v2.yaml --adapter runs/qwen3.5-4b-lora_v2/best --out ...
+    A second round in its own folder: --out ../out/v2/s1/libero_dagger2 --image-key liberodagger2
+    (jobs/cosmos_libero_dagger_data.sh runs the model driver on one GPU).
 """
 import argparse
 import collections
@@ -118,6 +120,8 @@ def main():
     ap.add_argument("--repeats", type=int, default=1, help="model driver: episodes per initial state")
     ap.add_argument("--max-decisions", type=int, default=45)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--image-key", default="liberooracle",
+                    help="image prefix in the records; the training config maps it to --out (data.image_roots)")
     ap.add_argument("--shard", default="0/1", help="i/n: only every n-th (task, init) pair")
     args = ap.parse_args()
 
@@ -171,7 +175,7 @@ def main():
                             questions[should_question_name(other)] = should_question(other)
                             golds[should_question_name(other)] = gold_for("no")
                         rec = robot_record(source=SOURCE, split=split, rec_id=f"{ep}-d{d}",
-                                           image=f"liberooracle:img/{img_name}", state_vector=state_vector(obs),
+                                           image=f"{args.image_key}:img/{img_name}", state_vector=state_vector(obs),
                                            fields=fields, questions=questions, golds=golds,
                                            meta={"episode": ep, "step": d, "task_id": tid, "init_id": i,
                                                  "phase": phase, "driver": tag, "epsilon": eps})

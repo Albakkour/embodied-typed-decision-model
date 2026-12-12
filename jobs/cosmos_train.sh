@@ -4,7 +4,7 @@
 # Submit from the repository root (runs/ must exist before sbatch opens the log file):
 #   mkdir -p runs
 #   DATA_TAR=$HOME/edan70_train_data.tar sbatch jobs/cosmos_train.sh configs/train_qwen3.5-4b_v2.yaml
-# With an extra stream packed apart (see EXTRA_TAR below):
+# With extra streams packed apart (see EXTRA_TAR below; several tars separated by spaces):
 #   DATA_TAR=$HOME/edan70_train_data.tar EXTRA_TAR=$HOME/edan70_pickplace.tar sbatch jobs/cosmos_train.sh configs/train_qwen3.5-4b_v2_pp.yaml
 # Quick check of the whole chain:
 #   DATA_TAR=... sbatch --time=00:30:00 jobs/cosmos_train.sh configs/train_qwen3.5-0.8b_v2.yaml \
@@ -33,12 +33,14 @@ if [ ! -e "$LOCAL/MANIFEST.json" ]; then
     tar -xf "$DATA_TAR" -C "$LOCAL"
     echo "unpacked ($(date)): $(du -sh "$LOCAL" | cut -f1)"
 fi
-# EXTRA_TAR: a second tar with paths relative to the same data root (e.g. only out/v2/s1/pickplace),
-# unpacked on top, so a new stream does not need the whole data tar again.
-if [ -n "${EXTRA_TAR:-}" ] && [ ! -e "$LOCAL/.extra_$(basename "$EXTRA_TAR")" ]; then
-    echo "unpacking $EXTRA_TAR -> $LOCAL ($(date))"
-    tar -xf "$EXTRA_TAR" -C "$LOCAL" && touch "$LOCAL/.extra_$(basename "$EXTRA_TAR")"
-fi
+# EXTRA_TAR: more tars (space-separated) with paths relative to the same data root (e.g. only
+# out/v2/s1/pickplace), unpacked on top, so a new stream does not need the whole data tar again.
+for extra in ${EXTRA_TAR:-}; do
+    if [ ! -e "$LOCAL/.extra_$(basename "$extra")" ]; then
+        echo "unpacking $extra -> $LOCAL ($(date))"
+        tar -xf "$extra" -C "$LOCAL" && touch "$LOCAL/.extra_$(basename "$extra")"
+    fi
+done
 
 # Compute nodes may have no internet access: the model must already be in the HF cache
 # (download it on the login node first: .venv-train/bin/hf download <model.name>).
