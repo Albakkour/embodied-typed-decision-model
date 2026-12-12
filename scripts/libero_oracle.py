@@ -140,12 +140,15 @@ def oracle_for(env, tid, side=None):
     return Oracle(bowl, plate, side if side is not None else GRASP_SIDE.get(tid, -1))
 
 
-def run_oracle_episode(env, init_state, oracle, max_decisions, steps, magnitude, settle=10):
+def run_oracle_episode(env, init_state, oracle, max_decisions, steps, magnitude, settle=10, shot=None):
+    """shot(caption), if given, is called every second control step (video frames)."""
     env.reset()
     obs = env.set_init_state(init_state)
     for _ in range(settle):
         obs, _, _, _ = env.step(np.array([0, 0, 0, 0, 0, 0, -1.0]))
     gripper_cmd, trace = -1.0, []
+    if shot:
+        shot("start")
     for d in range(max_decisions):
         closed = gripper_cmd > 0
         prim, phase = oracle(obs, closed)
@@ -153,11 +156,48 @@ def run_oracle_episode(env, init_state, oracle, max_decisions, steps, magnitude,
         if prim in ("open", "close"):
             gripper_cmd = float(action[6])
         trace.append((prim, phase))
-        for _ in range(steps):
+        for k in range(steps):
             obs, _, done, _ = env.step(action)
-            if done or env.check_success():
+            ok = done or env.check_success()
+            if shot and (k % 2 == 1 or ok):
+                shot(f"decision {d + 1}/{max_decisions}: {CAPTION.get(prim, prim)}  ({phase})"
+                     + ("  -> task done" if ok else ""))
+            if ok:
                 return True, trace
     return False, trace
+
+
+CAPTION = {"left": "move left", "right": "move right", "forward": "move forward", "backward": "move backward",
+           "up": "move up", "down": "move down", "close": "close gripper", "open": "open gripper"}
+
+
+class VideoShot:
+    """Frames of one oracle episode with a caption bar under the agentview image."""
+
+    def __init__(self, env, title, size=512):
+        self.env, self.title, self.size, self.frames = env, title, size, []
+
+    def __call__(self, caption):
+        from PIL import Image, ImageDraw, ImageFont
+
+        img = self.env.env.sim.render(camera_name="agentview", height=self.size, width=self.size)[::-1]
+        canvas = Image.new("RGB", (self.size, self.size + 64), (24, 26, 31))
+        canvas.paste(Image.fromarray(np.ascontiguousarray(img)), (0, 0))
+        draw = ImageDraw.Draw(canvas)
+        try:
+            f1 = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 17)
+            f2 = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 15)
+        except OSError:
+            f1 = f2 = ImageFont.load_default()
+        draw.text((10, self.size + 8), self.title, fill=(235, 235, 235), font=f1)
+        draw.text((10, self.size + 36), caption, fill=(80, 170, 255), font=f2)
+        self.frames.append(np.asarray(canvas))
+
+    def save(self, path, fps=10):
+        import imageio.v2 as imageio
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        imageio.mimsave(path, self.frames, fps=fps, macro_block_size=1)
 
 
 def main():
@@ -171,6 +211,9 @@ def main():
     ap.add_argument("--steps-per-decision", type=int, default=12)
     ap.add_argument("--side", type=int, choices=[-1, 1], default=None, help="override GRASP_SIDE for every task")
     ap.add_argument("--out", type=Path, default=None, help="optional JSON with per-episode results")
+    ap.add_argument("--video-dir", type=Path, default=None,
+                    help="save a captioned video (half speed) of the episodes in --video-inits")
+    ap.add_argument("--video-inits", type=int, nargs="*", default=[0, 1])
     args = ap.parse_args()
 
     from libero_loop import libero_setup
@@ -183,8 +226,13 @@ def main():
         oracle = oracle_for(env, tid, args.side)
         t0 = time.time()
         for i in range(args.inits[0], min(args.inits[1], len(inits) - 1) + 1):
+            shot = None
+            if args.video_dir and i in args.video_inits:
+                shot = VideoShot(env, "Scripted oracle (reads the true object positions)")
             ok, trace = run_oracle_episode(env, inits[i], oracle, args.max_decisions, args.steps_per_decision,
-                                           args.magnitude)
+                                           args.magnitude, shot=shot)
+            if shot:
+                shot.save(args.video_dir / f"task{tid:02d}_init{i:02d}.mp4")
             results[tid].append(ok)
             phases.update(p for _, p in trace)
             rows.append({"task_id": tid, "init_id": i, "success": ok, "decisions": len(trace),
