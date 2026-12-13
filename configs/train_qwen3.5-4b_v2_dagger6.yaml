@@ -1,0 +1,102 @@
+# Sixth LIBERO DAgger round, same recipe as rounds 4 and 5 (round 5: 36/100 alone, 43/100 with the control rules):
+# the round-5 model drives WITH the control rules no_undo + break_cycle (generate_libero_dagger.py --rule), the
+# scripted oracle labels every state it reaches, and half of the non-test S1/libero-oracle move_up records are
+# dropped (downsample_next_action). Continued fine-tuning of runs/qwen3.5-4b-lora_v2_dagger5/best; the data of
+# all six rounds is aggregated in the S1oracle stream. The closed-loop evaluation (scripts/libero_loop.py) still
+# uses initial states 0-9, with the usual 40-decision budget and, as a separate protocol, 60 decisions.
+# Full run: Qwen3.5-4B + LoRA on the language model, vision tower frozen.
+# Needs a GPU with >= 24 GB (RTX 4090/5090, A100, H100). Data paths are relative to
+# `data.root`, which itself is relative to this repository (or absolute / $VAR); on
+# another machine pass --set data.root=<unpacked tar> (scripts/pack_training_data.py).
+output_dir: runs/qwen3.5-4b-lora_v2_dagger6
+init_adapter: runs/qwen3.5-4b-lora_v2_dagger5/best
+
+model:
+  name: Qwen/Qwen3.5-4B
+  dtype: bfloat16
+  attn_implementation: sdpa
+  gradient_checkpointing: true
+  max_image_pixels: 147456   # 384 x 384, the spec's latency target
+
+lora:
+  r: 16
+  alpha: 32
+  dropout: 0.05
+
+data:
+  root: ..                  # folder that holds out/ (the EDAN70 data workspace)
+  include_state: true
+  missing_image: skip       # skip | text_only
+  val_fraction: 0.05        # carved from train by episode hash; used for temperature scaling
+  test_fraction: 0.1        # only for records without a split field
+  max_length: 2048
+  image_roots:                      # v2 records reuse the images written by the v1 converters
+    bridge: out/s2/bridge
+    rt1: out/s2/rt1
+    libero: out/v2/s1/libero_demo   # images mirrored back to the true camera view (convert_rlds_actions.py)
+    liberooracle: out/v2/s1/libero_oracle   # scripts/generate_libero_dagger.py (agentview, upright)
+    liberodagger2: out/v2/s1/libero_dagger2 # idem, second round (model driver)
+    liberodagger3: out/v2/s1/libero_dagger3 # idem, third round (round-2 model driver)
+    liberodagger4: out/v2/s1/libero_dagger4 # idem, fourth round (round-3 model driver with control rules)
+    liberodagger5: out/v2/s1/libero_dagger5 # idem, fifth round (round-4 model driver with control rules)
+    liberodagger6: out/v2/s1/libero_dagger6 # idem, sixth round (round-5 model driver with control rules)
+    robovqa: out/s3/robovqa         # last frame of each clip
+    ebman: data/eb_man_traj         # extracted with scripts/extract_zip_images.py (data workspace)
+    ebalfred: data/eb_alfred_traj   # idem; only if EB-ALFRED files are added back to S3
+  # Schema v2 (docs/schema_v2.md, section 7): question families whose text-only baseline
+  # beats chance by more than 15 points are left out, and the action history is hidden
+  # for S1/S2 because repeating the last action already answers ~45-60 % of next_action.
+  exclude_questions:
+    - "S3/eb-alfred/*"              # next_skill 75 %, skill_possible 77 %, task_completed 90 % text-only
+    - "S1/*/progress"               # the gripper field alone gives the phase (39-41 % vs 20 %)
+    - "S2/*/progress"
+  downsample_next_action:           # fewer move_up labels, as in round 4; test records are never dropped
+    - {source: "S1/libero-oracle", answer: move_up, keep: 0.5}
+  hide_state_fields:
+    "S1/*": [previous_actions]
+    "S2/*": [previous_actions]
+  # Weights = share of training samples per stream (renormalized over present streams).
+  # Placeholder values until the group fixes the mixture. DROID is left out (exterior
+  # camera does not show forward/backward/left/right; see the data workspace README).
+  streams:
+    S1:
+      weight: 0.15
+      files: [out/v2/s1/libero_demo/decisions_train.jsonl, out/v2/s1/libero_demo/decisions_test.jsonl]
+    S1oracle:
+      weight: 0.30
+      files: [out/v2/s1/libero_oracle/decisions_train.jsonl, out/v2/s1/libero_oracle/decisions_test.jsonl,
+              out/v2/s1/libero_dagger2/decisions_train.jsonl, out/v2/s1/libero_dagger2/decisions_test.jsonl,
+              out/v2/s1/libero_dagger3/decisions_train.jsonl, out/v2/s1/libero_dagger3/decisions_test.jsonl,
+              out/v2/s1/libero_dagger4/decisions_train.jsonl, out/v2/s1/libero_dagger4/decisions_test.jsonl,
+              out/v2/s1/libero_dagger5/decisions_train.jsonl, out/v2/s1/libero_dagger5/decisions_test.jsonl,
+              out/v2/s1/libero_dagger6/decisions_train.jsonl, out/v2/s1/libero_dagger6/decisions_test.jsonl]
+    S2:
+      weight: 0.30
+      files: [out/v2/s2/bridge/decisions_train.jsonl, out/v2/s2/bridge/decisions_test.jsonl,
+              out/v2/s2/rt1/decisions_train.jsonl, out/v2/s2/rt1/decisions_test.jsonl]
+    S3:
+      weight: 0.125
+      files: [out/v2/s3/robovqa/decisions_train.jsonl, out/v2/s3/robovqa/decisions_test.jsonl,
+              out/v2/s3/robovqa/decisions_test_heldout.jsonl,   # held-out goals (convert_robovqa.py --holdout-goals 15)
+              out/v2/s3/ebman/decisions_train.jsonl, out/v2/s3/ebman/decisions_test.jsonl]
+              # EB-ALFRED (out/v2/s3/eb_alfred/) is left out: all its families fail the text-only rule.
+    S4:
+      weight: 0.125
+      files: [out/v2/s4/decisions_train.jsonl, out/v2/s4/decisions_test.jsonl]
+
+train:
+  seed: 0
+  max_steps: 800
+  batch_size: 8
+  grad_accum: 4
+  lr: 1.0e-4
+  warmup_steps: 40
+  weight_decay: 0.0
+  max_grad_norm: 1.0
+  log_every: 10
+  eval_every: 200           # also saves checkpoint-<step>/ (adapter + optimizer state, for --resume)
+  keep_last: 3              # older checkpoints are deleted; best/ is kept apart
+  eval_batch_size: 16
+  max_eval_records: 2000
+  num_workers: 6
+# 800 steps x 32 = 25.6k questions, about 7.7k of them from S1/libero-oracle (30 %, all six rounds, half of the move_up records dropped).
