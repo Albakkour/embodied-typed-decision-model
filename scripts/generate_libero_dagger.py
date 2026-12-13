@@ -12,7 +12,9 @@ Drivers (--driver):
           epsilon (CPU only; covers recovery states: missed grasps, dropped bowls, drifting while carrying);
           one episode per initial state and --epsilon value
   model   the trained model (argmax, as in libero_loop.py); with --beta the oracle's action is executed
-          instead with that probability per decision (beta = 0: pure DAgger round)
+          instead with that probability per decision (beta = 0: pure DAgger round); with --rule the
+          libero_loop.py control rules (no_undo, break_cycle) act on the model's pick, so the driver reaches
+          the later phases (grasp, carry, release) as often as the evaluated policy with rules
 Labels are always the oracle's clean answer, never the executed action.
 
 Initial states: LIBERO has 50 per task; libero_loop.py evaluates on 0..9, so this script refuses them.
@@ -33,6 +35,7 @@ Usage:
         --config configs/train_qwen3.5-4b_v2.yaml --adapter runs/qwen3.5-4b-lora_v2/best --out ...
     A second round in its own folder: --out ../out/v2/s1/libero_dagger2 --image-key liberodagger2
     (jobs/cosmos_libero_dagger_data.sh runs the model driver on one GPU).
+    Fourth round, model driver with the control rules: --rule no_undo,break_cycle --image-key liberodagger4
 """
 import argparse
 import collections
@@ -47,7 +50,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from libero_loop import camera_image, decision_record, libero_setup, state_vector  # noqa: E402
+from libero_loop import RULES, apply_rules, camera_image, decision_record, libero_setup, state_vector  # noqa: E402
 from libero_oracle import UNSOLVED_TASKS, make_env, oracle_for  # noqa: E402
 from src.conversion.action_vocab import MOVE  # noqa: E402
 from src.conversion.shared_contract import (  # noqa: E402
@@ -78,6 +81,7 @@ def play(env, init_state, oracle, args, rng, decider, instruction, emit, epsilon
     for _ in range(10):
         obs, _, _, _ = env.step(np.array([0, 0, 0, 0, 0, 0, -1.0]))
     gripper_cmd, history, executed_oracle = -1.0, [], 0
+    executed = []  # option keys actually executed, for the control rules
     for d in range(args.max_decisions):
         closed = gripper_cmd > 0
         label, phase, err = oracle.decide(obs, closed)
@@ -86,7 +90,8 @@ def play(env, init_state, oracle, args, rng, decider, instruction, emit, epsilon
         if decider is not None and rng.random() >= args.beta:
             rec = decision_record(instruction, closed, obs, decider.hidden, f"d{d}")
             probs = decider.probs(rec, camera_image(obs))
-            prim = ID_TO_PRIMITIVE[rec["option_keys"][int(np.argmax(probs))]]
+            k, _ = apply_rules(rec["option_keys"], probs, executed, args.rules)
+            prim = ID_TO_PRIMITIVE[rec["option_keys"][k]]
         elif decider is None and rng.random() < epsilon:
             prim = str(rng.choice([p for p in legal if p != label]))
         else:
@@ -96,6 +101,7 @@ def play(env, init_state, oracle, args, rng, decider, instruction, emit, epsilon
         if prim in ("open", "close"):
             gripper_cmd = float(action[6])
         history.append(prim)
+        executed.append(PRIMITIVE_IDS[prim])
         for _ in range(CONTROL_STEPS):
             obs, _, done, _ = env.step(action)
             if done or env.check_success():
@@ -112,6 +118,7 @@ def main():
     ap.add_argument("--beta", type=float, default=0.0, help="model driver: probability of executing the oracle")
     ap.add_argument("--config", default="configs/train_qwen3.5-4b_v2.yaml")
     ap.add_argument("--adapter", default=None)
+    ap.add_argument("--rule", default="", help=f"model driver: comma-separated control rules: {', '.join(RULES)}")
     ap.add_argument("--libero-root", default=str(ROOT.parent / "external" / "LIBERO"))
     ap.add_argument("--suite", default="libero_spatial")
     ap.add_argument("--tasks", type=int, nargs="*", default=None)
@@ -124,6 +131,9 @@ def main():
                     help="image prefix in the records; the training config maps it to --out (data.image_roots)")
     ap.add_argument("--shard", default="0/1", help="i/n: only every n-th (task, init) pair")
     args = ap.parse_args()
+    args.rules = [r for r in args.rule.split(",") if r]
+    if set(args.rules) - set(RULES):
+        ap.error(f"unknown rule(s) {sorted(set(args.rules) - set(RULES))}; choose from {RULES}")
 
     inits = {"train": range(args.train_inits[0], args.train_inits[1] + 1),
              "test": range(args.test_inits[0], args.test_inits[1] + 1)}
@@ -145,7 +155,7 @@ def main():
     files = {s: open(out / f"decisions_{s}{suffix}.jsonl", "w") for s in inits}
     stats, labels = collections.Counter(), collections.Counter()
     pick_no = NoulBalancer(np.random.default_rng([args.seed, shard_i]))
-    tag = f"{args.driver}{'' if args.driver == 'noisy' else f'-b{args.beta:g}'}"
+    tag = f"{args.driver}{'' if args.driver == 'noisy' else f'-b{args.beta:g}'}{'-rules' if args.rules else ''}"
     pair = 0
     for tid in args.tasks if args.tasks is not None else [t for t in range(10) if t not in UNSOLVED_TASKS]:
         env, task, all_inits = make_env(args.suite, tid, 256)

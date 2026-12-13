@@ -79,6 +79,15 @@ class ImageResolver:
         return path if os.path.exists(path) else None
 
 
+def drop_by_answer(raw, recs, rules):
+    """True if a downsample_next_action rule drops this record (deterministic per record id)."""
+    gold = next((r.get("answer") for r in recs if r.get("question_name") == "next_action"), None)
+    for rule in rules:
+        if gold == rule["answer"] and fnmatch.fnmatch(raw.get("source", ""), rule["source"]):
+            return hash_bucket(f"downsample/{raw.get('id')}") >= rule["keep"] * 1000
+    return False
+
+
 def load_splits(cfg):
     """Return ({split: [record, ...]}, stats). Each record gets `_stream`, `_image_paths` (list) and `_image_path` (the first)."""
     # Relative roots are taken from the repository root; $VARS are expanded.
@@ -93,6 +102,10 @@ def load_splits(cfg):
     # v2 only: {"<source glob>": [state field, ...]} removed from the prompt, e.g. the
     # action history where it gives the answer away (docs/schema_v2.md, section 7).
     hide = cfg.get("hide_state_fields") or {}
+    # v2 only: [{"source": glob, "answer": next_action gold, "keep": fraction}]: keeps that fraction of the
+    # non-test records (all their questions) whose next_action gold matches, chosen by a hash of the record id,
+    # e.g. fewer "move_up" labels from the DAgger rounds. Test records are never dropped.
+    downsample = cfg.get("downsample_next_action") or []
     splits = {"train": [], "val": [], "test": []}
     stats = collections.Counter()
     for stream, spec in cfg["streams"].items():
@@ -111,7 +124,11 @@ def load_splits(cfg):
                         stats[f"{stream}:image_unavailable"] += 1
                         if missing == "skip":
                             continue
-                    for rec in (flatten(raw) if is_v2(raw) else [raw]):
+                    recs = flatten(raw) if is_v2(raw) else [raw]
+                    if downsample and raw.get("split") != "test" and drop_by_answer(raw, recs, downsample):
+                        stats[f"{stream}:downsampled"] += 1
+                        continue
+                    for rec in recs:
                         if rec.get("family") and any(
                                 fnmatch.fnmatch(f"{rec['source']}/{rec['family']}", p) for p in exclude):
                             stats[f"{stream}:excluded:{rec['source']}/{rec['family']}"] += 1
