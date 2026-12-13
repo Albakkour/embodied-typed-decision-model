@@ -239,6 +239,7 @@ background:#ECEAE3}.strip b.cur{outline:2px solid #14213D}
 #present{float:right}.thr{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0 4px}
 .thr input{width:min(100%,260px)}.decide{display:inline-block;padding:4px 10px;border-radius:6px;font-weight:700;margin-left:8px}
 .decide.act{background:#1F7A4D;color:#fff}.decide.ask{background:#8A93A6;color:#fff}
+.taskb{display:inline-block;margin:6px 0 10px;padding:8px 14px;border-radius:8px;background:#14213D;color:#fff;font-size:18px}.taskb b{color:#F0A673;font-weight:700;margin-right:8px}.lopts{margin:8px 0}.lopt{display:flex;align-items:center;gap:8px;font-size:14px;margin:2px 0}.lopt span:first-child{width:150px}.lopt i{display:block;height:12px;border-radius:3px;background:#B8C2D6}.lopt.ch{font-weight:700}.lopt.ch i{background:#C8561B}.lopt.md i{background:#14213D}.lopt em{font-style:normal;width:44px;text-align:right}.lbar{flex:1;max-width:260px;background:#ECEAE3;border-radius:3px}
 .strip b.ok{background:#CFE8DA}.strip b.bad{background:#F4D2C2}.strip b.ask{background:#ECEAE3;color:#8A93A6}
 .counts p{margin:2px 0}
 body.present{font-size:21px}body.present h1{font-size:44px}body.present h2{font-size:34px}
@@ -247,7 +248,7 @@ body.present .imgs.multi{grid-template-columns:repeat(2,167px)}body.present .img
 body.present .minor,body.present details{display:none}body.present .more{display:block;font-size:16px}
 body.present .oname{font-size:20px}body.present .src{font-size:16px}body.present .qv{font-size:19px}
 body.present .bar{height:24px}body.present .bar em{font-size:16px;top:1px}
-body.present #ep img,body.present .ep2 img{width:min(100%,640px)}body.present .strip b{font-size:16px;padding:4px 8px}
+body.present #ep img,body.present .ep2 img{width:min(100%,640px)}body.present .strip b{font-size:16px;padding:4px 8px}body.present .taskb{font-size:24px}body.present .lopt{font-size:18px}
 @media(max-width:600px){.card{flex-direction:column}.imgs img{width:100%}}
 </style></head><body>
 <header><button id="present" aria-pressed="false" title="Larger type, fewer options (key P)">Presentation mode</button><h1>__TITLE__</h1>
@@ -284,11 +285,11 @@ document.addEventListener("keydown",ev=>{if(ev.target.tagName!=="INPUT"&&(ev.key
 if(location.hash==="#present")present(true)}
 </script></body></html>"""
 
-LOOP = """<section class="loop"><h2>Closed loop: __LNAME__</h2><p class="note">__LNOTE__</p>
+LOOP = """<section class="loop"><h2>Closed loop: __LNAME__</h2><div class="taskb"><b>Task</b>__LTASK__</div><p class="note">__LNOTE__</p>
 <div class="ep2"><div><img class="lframe" alt="simulator frame after the current decision">
 <div class="ctrl"><button class="lprev">◀ Prev</button><button class="lplay">Play</button><button class="lnext">Next ▶</button></div>
 <div class="strip lstrip"></div></div>
-<div style="flex:1;min-width:280px"><p class="linfo"></p><p class="note">__LSIDE__</p></div></div>
+<div style="flex:1;min-width:280px"><p class="linfo"></p><div class="lopts"></div><p class="note">__LSIDE__</p></div></div>
 <script type="application/json" class="ldata">__LDATA__</script></section>"""
 
 LOOP_JS = """
@@ -297,7 +298,8 @@ let k=0,timer=null;const q=c=>sec.querySelector(c),strip=q(".lstrip");
 strip.innerHTML=S.map((d,i)=>`<b data-i="${i}">${i+1}</b>`).join("");
 function show(i){k=(i+S.length)%S.length;const d=S[k];q(".lframe").src=d.frame;
 q(".linfo").innerHTML=`Decision ${k+1} of ${S.length}: <b>${d.choice}</b> at ${Math.round(d.confidence*100)} % confidence<br><span class="src">${d.result}</span>`+
-(k===S.length-1?`<br><span class="decide ${D.success?"act":"ask"}">${D.success?"TASK DONE":"NOT DONE"}</span>`:"");
+(d.override?`<br><span class="src">A rule replaced the model's pick (<b>${d.override}</b>).</span>`:"")+(k===S.length-1?`<br><span class="decide ${D.success?"act":"ask"}">${D.success?"TASK DONE":"NOT DONE"}</span>`:"");
+q(".lopts").innerHTML=d.options?Object.entries(d.options).sort((a,b)=>b[1]-a[1]).map(([o,v])=>`<div class="lopt${o===d.choice?" ch":o===d.override?" md":""}"><span>${o}</span><span class="lbar"><i style="width:${Math.round(v*100)}%"></i></span><em>${Math.round(v*100)} %</em></div>`).join(""):`<p class="src">Only the chosen option's probability is cached for this benchmark.</p>`;
 for(const b of strip.children)b.classList.toggle("cur",+b.dataset.i===k)}
 strip.onclick=ev=>{const i=ev.target.dataset.i;if(i!==undefined)show(+i)};
 q(".lprev").onclick=()=>show(k-1);q(".lnext").onclick=()=>show(k+1);
@@ -331,7 +333,7 @@ def loop_action(key):
     return key.replace("_", " ")
 
 
-VIDEO = """<section class="loop"><h2>__VNAME__</h2><p class="note">__VNOTE__</p>
+VIDEO = """<section class="loop"><h2>__VNAME__</h2>__VTASK__<p class="note">__VNOTE__</p>
 <video src="__VSRC__" controls muted playsinline preload="metadata" style="width:100%;max-width:960px;border-radius:6px"></video>
 <script type="application/octet-stream" class="vdata">__VB64__</script>
 </section>"""
@@ -351,16 +353,32 @@ def videos_html(specs, out_dir):
     for spec in specs:
         label, _, rest = spec.partition("=")
         path, _, caption = rest.partition("|")
+        caption, _, task = caption.partition("|")
         if not path:
             sys.exit(f"--video needs label=video.mp4[|caption], got {spec!r}")
         src = Path(path)
         dest = out_dir / "videos" / f"{len(out):02d}_{src.name}"
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)
+        vtask = f'<div class="taskb"><b>Task</b>{html.escape(task)}</div>' if task else ""
         out.append(VIDEO.replace("__VNAME__", html.escape(label)).replace("__VNOTE__", html.escape(caption))
+                   .replace("__VTASK__", vtask)
                    .replace("__VSRC__", html.escape(dest.relative_to(out_dir).as_posix()))
                    .replace("__VB64__", base64.b64encode(src.read_bytes()).decode("ascii")))
     return "".join(out) + ("<script>" + VIDEO_JS + "</script>" if out else "")
+
+
+def libero_trace(path, task, init_id):
+    """Per-decision option probabilities from the libero_loop.py episodes.jsonl next to demo/ (None if absent)."""
+    episodes = Path(path).resolve().parent.parent / "episodes.jsonl"
+    if not episodes.exists():
+        return None
+    with open(episodes) as f:
+        for line in f:
+            e = json.loads(line)
+            if e.get("task") == task and e.get("init_id") == init_id:
+                return e.get("trace")
+    return None
 
 
 def loops_html(specs):
@@ -388,11 +406,20 @@ def loops_html(specs):
             note += f" It succeeded in {d['successes_in_file']} of {d['episodes_in_file']} episodes"
             note += f"; this one is {html.escape(d['rule'])}." if d.get("rule") else "."
         side = LIBERO_SIDE if libero else ARENA_SIDE
-        data = json.dumps({"success": d["success"], "decisions": [
-            {"choice": html.escape(loop_action(x["choice"])), "confidence": x["confidence"], "frame": x["frame"],
-             "result": html.escape(x.get("result", ""))} for x in d["decisions"]]}).replace("</", "<\\/")
+        trace = libero_trace(path, task, d["seed"]) if libero else None
+        decisions = []
+        for i, x in enumerate(d["decisions"]):
+            row = {"choice": html.escape(loop_action(x["choice"])), "confidence": x["confidence"], "frame": x["frame"],
+                   "result": html.escape(x.get("result", ""))}
+            t = trace[i] if trace and i < len(trace) else None
+            if t:
+                row["options"] = {html.escape(loop_action(o)): round(v, 4) for o, v in t["options"].items()}
+                if t.get("rule") and t.get("model_choice") and t["model_choice"] != t.get("choice"):
+                    row["override"] = html.escape(loop_action(t["model_choice"]))
+            decisions.append(row)
+        data = json.dumps({"success": d["success"], "decisions": decisions}).replace("</", "<\\/")
         out.append(LOOP.replace("__LNAME__", html.escape(f"{label}, {task}")).replace("__LNOTE__", note)
-                   .replace("__LSIDE__", side)
+                   .replace("__LSIDE__", side).replace("__LTASK__", html.escape(task))
                    .replace("__LDATA__", data))
     if not out:
         return ""
