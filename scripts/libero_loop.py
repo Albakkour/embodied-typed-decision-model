@@ -318,7 +318,8 @@ def main():
     with open(args.config) as f:
         output_dir = Path(yaml.safe_load(f)["output_dir"])
     temps = args.temperatures or str((Path(args.adapter) if args.adapter else output_dir) / "eval" / "temperatures.json")
-    tag = args.tag or "_".join(["lora" if args.adapter else "base", *args.rules] + (["sample"] if args.sample else []))
+    tag = args.tag or "_".join(["lora" if args.adapter else "base", *args.rules] + (["sample"] if args.sample else [])
+                               + ([f"d{args.max_decisions}"] if args.max_decisions != 40 else []))
     out = args.out / tag
     out.mkdir(parents=True, exist_ok=True)
     done_keys, rows = set(), []
