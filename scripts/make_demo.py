@@ -333,7 +333,16 @@ def loop_action(key):
 
 VIDEO = """<section class="loop"><h2>__VNAME__</h2><p class="note">__VNOTE__</p>
 <video src="__VSRC__" controls muted playsinline preload="metadata" style="width:100%;max-width:960px;border-radius:6px"></video>
+<script type="application/octet-stream" class="vdata">__VB64__</script>
 </section>"""
+
+# Artifact viewers may block media loaded by relative path; play the embedded copy through a blob: URL instead
+# (the file next to the page stays as a fallback for local viewing).
+VIDEO_JS = """
+for(const sec of document.querySelectorAll("section.loop")){const d=sec.querySelector(".vdata"),v=sec.querySelector("video");
+if(!d||!v)continue;try{const b=atob(d.textContent.trim()),a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);
+v.src=URL.createObjectURL(new Blob([a],{type:"video/mp4"}));}catch(e){}}
+"""
 
 
 def videos_html(specs, out_dir):
@@ -349,8 +358,9 @@ def videos_html(specs, out_dir):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)
         out.append(VIDEO.replace("__VNAME__", html.escape(label)).replace("__VNOTE__", html.escape(caption))
-                   .replace("__VSRC__", html.escape(dest.relative_to(out_dir).as_posix())))
-    return "".join(out)
+                   .replace("__VSRC__", html.escape(dest.relative_to(out_dir).as_posix()))
+                   .replace("__VB64__", base64.b64encode(src.read_bytes()).decode("ascii")))
+    return "".join(out) + ("<script>" + VIDEO_JS + "</script>" if out else "")
 
 
 def loops_html(specs):
