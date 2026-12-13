@@ -1,0 +1,19 @@
+# VisualDecisionBench-Image (Valen-Team; 2,000 questions, test only) for scripts/evaluate.py --data-config.
+# The model, image size and batch size come from the training config given as the first argument.
+# Download, unpack and convert first (data workspace):
+#   hf download Valen-Team/VisualDecisionBench --repo-type dataset --local-dir data/VisualDecisionBench
+#   python data/VisualDecisionBench/unpack_assets.py
+#   .venv/bin/python -I <repo>/scripts/convert_vdb.py data/VisualDecisionBench out/v2/eval/vdb_image
+# On another machine pass --set data.root=<folder that holds data/VisualDecisionBench and out/v2/eval/vdb_image>.
+# Score with scripts/score_vdb.py (hard-label accuracy, as the benchmark defines it).
+data:
+  root: ..
+  include_state: true
+  missing_image: skip
+  max_length: 8192          # a few GameQA questions carry long rule texts
+  image_roots:
+    vdb: data/VisualDecisionBench
+  streams:
+    VDB-Image:
+      weight: 1.0
+      files: [out/v2/eval/vdb_image/decisions_test.jsonl]
