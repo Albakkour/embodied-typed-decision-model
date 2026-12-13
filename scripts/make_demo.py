@@ -292,7 +292,7 @@ LOOP = """<section class="loop"><h2>Closed loop: __LNAME__</h2><p class="note">_
 <script type="application/json" class="ldata">__LDATA__</script></section>"""
 
 LOOP_JS = """
-for(const sec of document.querySelectorAll("section.loop")){const D=JSON.parse(sec.querySelector(".ldata").textContent),S=D.decisions;
+for(const sec of document.querySelectorAll("section.loop")){if(!sec.querySelector(".ldata"))continue;const D=JSON.parse(sec.querySelector(".ldata").textContent),S=D.decisions;
 let k=0,timer=null;const q=c=>sec.querySelector(c),strip=q(".lstrip");
 strip.innerHTML=S.map((d,i)=>`<b data-i="${i}">${i+1}</b>`).join("");
 function show(i){k=(i+S.length)%S.length;const d=S[k];q(".lframe").src=d.frame;
